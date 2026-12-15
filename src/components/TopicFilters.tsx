@@ -1,0 +1,260 @@
+import React from 'react';
+import { NewsCategory, RiverFilterState } from '../types';
+import {
+  Globe,
+  Cpu,
+  TrendingUp,
+  Briefcase,
+  Atom,
+  ShieldAlert,
+  Palette,
+  Trophy,
+  Layers,
+  RotateCcw,
+  MapPin,
+  Film,
+  Clock,
+  X,
+} from 'lucide-react';
+
+interface TopicFiltersProps {
+  filters: RiverFilterState;
+  setFilters: React.Dispatch<React.SetStateAction<RiverFilterState>>;
+  itemCounts: Record<string, number>;
+  totalCount: number;
+}
+
+const CATEGORIES: {
+  id: NewsCategory;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+}[] = [
+  { id: 'all', label: 'ALL', icon: Layers },
+  { id: 'india_markets', label: 'INDIA MARKETS', icon: TrendingUp },
+  { id: 'global_business', label: 'GLOBAL BUSINESS', icon: Briefcase },
+  { id: 'india', label: 'INDIA', icon: MapPin },
+  { id: 'world', label: 'WORLD', icon: Globe },
+  { id: 'tech', label: 'TECH & AI', icon: Cpu },
+  { id: 'politics', label: 'POLITICS', icon: ShieldAlert },
+  { id: 'science', label: 'SCIENCE', icon: Atom },
+  { id: 'sports', label: 'SPORTS', icon: Trophy },
+  { id: 'entertainment', label: 'ENTERTAINMENT', icon: Film },
+  { id: 'culture', label: 'CULTURE', icon: Palette },
+];
+
+const INDIA_MARKET_SUBFILTERS = [
+  { id: 'all', label: 'ALL INDIA MARKETS' },
+  { id: 'markets', label: 'INDICES & NIFTY' },
+  { id: 'stocks', label: 'STOCKS & IPOS' },
+  { id: 'economy', label: 'ECONOMY & RBI' },
+  { id: 'regulatory', label: 'SEBI & REGULATORY' },
+  { id: 'companies', label: 'COMPANIES' },
+];
+
+const GLOBAL_BUSINESS_SUBFILTERS = [
+  { id: 'all', label: 'ALL GLOBAL BUSINESS' },
+  { id: 'global_markets', label: 'GLOBAL MARKETS' },
+  { id: 'macro', label: 'MACRO & CENTRAL BANKS' },
+  { id: 'corporate', label: 'CORPORATE & EARNINGS' },
+  { id: 'commodities', label: 'COMMODITIES & FX' },
+];
+
+const TIME_WINDOW_OPTIONS: {
+  id: RiverFilterState['timeRange'];
+  label: string;
+  title: string;
+}[] = [
+  { id: 'all_day', label: 'ALL', title: 'Show all dispatches' },
+  { id: 'last_hour', label: '1H', title: 'Published in the last 1 hour' },
+  { id: 'past_3_hours', label: '3H', title: 'Published in the last 3 hours' },
+  { id: 'morning', label: 'TODAY IST', title: 'Published today (IST)' },
+];
+
+const URGENCY_OPTIONS = [
+  { id: 'all', label: 'All Urgency' },
+  { id: 'flash', label: 'FLASH Only' },
+  { id: 'developing', label: 'Developing' },
+  { id: 'bulletin', label: 'Bulletin' },
+  { id: 'standard', label: 'Standard' },
+];
+
+export const TopicFilters: React.FC<TopicFiltersProps> = ({
+  filters,
+  setFilters,
+  itemCounts,
+  totalCount,
+}) => {
+  const isFiltered =
+    filters.category !== 'all' ||
+    filters.subFilter !== 'all' ||
+    filters.source !== 'all' ||
+    filters.urgency !== 'all' ||
+    filters.timeRange !== 'all_day' ||
+    filters.searchQuery !== '' ||
+    Boolean(filters.watchlistOnly);
+
+  const subFilters =
+    filters.category === 'india_markets'
+      ? INDIA_MARKET_SUBFILTERS
+      : filters.category === 'global_business'
+      ? GLOBAL_BUSINESS_SUBFILTERS
+      : null;
+
+  const handleReset = () => {
+    setFilters({
+      category: 'all',
+      subFilter: 'all',
+      source: 'all',
+      urgency: 'all',
+      searchQuery: '',
+      timeRange: 'all_day',
+      watchlistOnly: false,
+    });
+  };
+
+  return (
+    <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-2.5 px-3 sm:px-4 theme-surface">
+      <div className="max-w-[1600px] mx-auto space-y-2">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5">
+          {/* Category Tabs */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 xl:pb-0 scrollbar-none">
+            {CATEGORIES.map((cat) => {
+              const Icon = cat.icon;
+              const count = cat.id === 'all' ? totalCount : itemCounts[cat.id] || 0;
+              const isActive = filters.category === cat.id;
+
+              return (
+                <button
+                  key={cat.id}
+                  onClick={() =>
+                    setFilters((prev) => ({
+                      ...prev,
+                      category: cat.id,
+                      subFilter: 'all',
+                    }))
+                  }
+                  className={`font-display flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
+                    isActive
+                      ? 'wire-accent-btn border-transparent'
+                      : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <Icon
+                    className={`w-3.5 h-3.5 ${
+                      isActive ? 'opacity-95' : 'text-[var(--text-muted)]'
+                    }`}
+                  />
+                  <span>{cat.label}</span>
+                  <span
+                    className={`font-body font-semibold tabular-nums text-[10px] px-1.5 rounded ${
+                      isActive
+                        ? 'bg-black/20 text-current'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Time Window, Active Source Pill, Urgency & Reset */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
+              role="group"
+              aria-label="Time window filter"
+            >
+              <Clock className="w-3 h-3 text-[var(--text-muted)] ml-1.5 mr-1 shrink-0" />
+              {TIME_WINDOW_OPTIONS.map((opt) => {
+                const isActive = filters.timeRange === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => setFilters((prev) => ({ ...prev, timeRange: opt.id }))}
+                    title={opt.title}
+                    className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? 'wire-accent-btn'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {filters.source !== 'all' && (
+              <button
+                onClick={() => setFilters((prev) => ({ ...prev, source: 'all' }))}
+                className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap"
+                title={`Clear source filter (${filters.source})`}
+              >
+                <span className="truncate max-w-[150px]">Source: {filters.source}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <span className="font-display text-[10px] font-extrabold text-[var(--text-muted)] uppercase tracking-wider hidden sm:inline">
+                URGENCY
+              </span>
+              <select
+                value={filters.urgency}
+                onChange={(e) => setFilters((prev) => ({ ...prev, urgency: e.target.value }))}
+                className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] rounded-lg px-2.5 py-1.5 font-body text-xs font-semibold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+              >
+                {URGENCY_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    className="bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isFiltered && (
+              <button
+                onClick={handleReset}
+                className="font-display flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-urgent)] hover:text-white px-2.5 py-1.5 rounded-lg bg-[var(--accent-urgent-soft)] hover:bg-[var(--accent-urgent)] border border-[var(--accent-urgent-border)] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>RESET</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Sub-Filter Bar for India Markets & Global Business */}
+        {subFilters && (
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-1.5 border-t border-[var(--border-subtle)]">
+            <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] mr-1 shrink-0">
+              DESK FILTER:
+            </span>
+            {subFilters.map((sf) => {
+              const isActive = filters.subFilter === sf.id;
+              return (
+                <button
+                  key={sf.id}
+                  onClick={() => setFilters((prev) => ({ ...prev, subFilter: sf.id }))}
+                  className={`font-display px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
+                    isActive
+                      ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  {sf.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

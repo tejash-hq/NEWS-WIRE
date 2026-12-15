@@ -1,0 +1,876 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Radio,
+  Activity,
+  Search,
+  Volume2,
+  VolumeX,
+  ListFilter,
+  LayoutList,
+  Grid2X2,
+  Clock,
+  BookmarkCheck,
+  RefreshCw,
+  Bell,
+  Plus,
+  X,
+  Filter,
+  Server,
+  EyeOff,
+  Eye,
+  Globe,
+  Sun,
+  Moon,
+  Palette,
+  Check,
+} from 'lucide-react';
+import { LiveWireLogo } from './LiveWireLogo';
+import { ViewDensity, SourceHealthEntry, ThemeId, ThemeMode } from '../types';
+import { getPublisherMeta } from '../lib/storyIntelligence';
+import { THEME_DEFINITIONS } from '../lib/themeConfig';
+
+interface HeaderProps {
+  density: ViewDensity;
+  setDensity: (d: ViewDensity) => void;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  isAutoStreaming: boolean;
+  setIsAutoStreaming: (val: boolean) => void;
+  isSseConnected?: boolean;
+  transportMode?: 'sse' | 'poll';
+  isAudioSquawkEnabled: boolean;
+  setIsAudioSquawkEnabled: (val: boolean) => void;
+  watchlistKeywords: string[];
+  onAddWatchlistKeyword: (kw: string) => void;
+  onRemoveWatchlistKeyword: (kw: string) => void;
+  watchlistMatchCount: number;
+  watchlistOnly: boolean;
+  setWatchlistOnly: (val: boolean) => void;
+  onTestSquawk: () => void;
+  onSyncGoogleNews: () => void;
+  isSyncingGoogleNews: boolean;
+  onPullGoogleNewsSearch: (query: string) => void;
+  isPullingGoogleNews: boolean;
+  onOpenBriefing: () => void;
+  onOpenBookmarks: () => void;
+  bookmarkedCount: number;
+  sourceHealth: SourceHealthEntry[];
+  mutedSources: string[];
+  onToggleMuteSource: (sourceKey: string) => void;
+  onClearMutedSources: () => void;
+  isSourceStatusOpen: boolean;
+  setIsSourceStatusOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  themeId: ThemeId;
+  themeMode: ThemeMode;
+  onSelectTheme: (theme: ThemeId) => void;
+  onToggleThemeMode: () => void;
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  density,
+  setDensity,
+  searchQuery,
+  setSearchQuery,
+  searchInputRef,
+  isAutoStreaming,
+  setIsAutoStreaming,
+  isSseConnected = false,
+  transportMode = 'sse',
+  isAudioSquawkEnabled,
+  setIsAudioSquawkEnabled,
+  watchlistKeywords,
+  onAddWatchlistKeyword,
+  onRemoveWatchlistKeyword,
+  watchlistMatchCount,
+  watchlistOnly,
+  setWatchlistOnly,
+  onTestSquawk,
+  onSyncGoogleNews,
+  isSyncingGoogleNews,
+  onPullGoogleNewsSearch,
+  isPullingGoogleNews,
+  onOpenBriefing,
+  onOpenBookmarks,
+  bookmarkedCount,
+  sourceHealth,
+  mutedSources,
+  onToggleMuteSource,
+  onClearMutedSources,
+  isSourceStatusOpen,
+  setIsSourceStatusOpen,
+  themeId,
+  themeMode,
+  onSelectTheme,
+  onToggleThemeMode,
+}) => {
+  const [timeString, setTimeString] = useState<string>('');
+  const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
+  const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
+  const [newKeyword, setNewKeyword] = useState<string>('');
+  const [sourceFilterText, setSourceFilterText] = useState<string>('');
+  const watchlistRef = useRef<HTMLDivElement | null>(null);
+  const sourceStatusRef = useRef<HTMLDivElement | null>(null);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeThemeDef = useMemo(
+    () => THEME_DEFINITIONS.find((t) => t.id === themeId) || THEME_DEFINITIONS[0],
+    [themeId]
+  );
+
+  useEffect(() => {
+    const updateTime = () => {
+      const now = new Date();
+      setTimeString(
+        now
+          .toLocaleTimeString('en-US', {
+            timeZone: 'Asia/Kolkata',
+            hour12: true,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+          .toUpperCase() + ' IST'
+      );
+    };
+    updateTime();
+    const interval = setInterval(updateTime, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (!isWatchlistOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (watchlistRef.current && !watchlistRef.current.contains(e.target as Node)) {
+        setIsWatchlistOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsWatchlistOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isWatchlistOpen]);
+
+  useEffect(() => {
+    if (!isSourceStatusOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (sourceStatusRef.current && !sourceStatusRef.current.contains(e.target as Node)) {
+        setIsSourceStatusOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsSourceStatusOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isSourceStatusOpen, setIsSourceStatusOpen]);
+
+  useEffect(() => {
+    if (!isThemeMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setIsThemeMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsThemeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isThemeMenuOpen]);
+
+  const handleKeywordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newKeyword.trim();
+    if (!trimmed) return;
+    onAddWatchlistKeyword(trimmed);
+    setNewKeyword('');
+  };
+
+  const healthCounts = useMemo(() => {
+    let live = 0;
+    let failover = 0;
+    let error = 0;
+    sourceHealth.forEach((s) => {
+      if (s.status === 'live') live++;
+      else if (s.status === 'failover') failover++;
+      else if (s.status === 'error') error++;
+    });
+    return { live, failover, error, total: sourceHealth.length };
+  }, [sourceHealth]);
+
+  const filteredSources = useMemo(() => {
+    const q = sourceFilterText.trim().toLowerCase();
+    const list = q
+      ? sourceHealth.filter(
+          (s) =>
+            s.name.toLowerCase().includes(q) ||
+            s.domain.toLowerCase().includes(q) ||
+            s.category.toLowerCase().includes(q)
+        )
+      : sourceHealth;
+
+    return [...list].sort((a, b) => {
+      const rank = { live: 0, failover: 1, pending: 2, error: 3 };
+      return rank[a.status] - rank[b.status] || b.itemCount - a.itemCount;
+    });
+  }, [sourceHealth, sourceFilterText]);
+
+  const mutedSet = useMemo(() => new Set(mutedSources.map((m) => m.toLowerCase())), [mutedSources]);
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && searchQuery.trim()) {
+      e.preventDefault();
+      onPullGoogleNewsSearch(searchQuery.trim());
+    }
+  };
+
+  return (
+    <header className="wire-glass-bar border-b text-[var(--text-primary)] theme-surface">
+      {/* Tier 1: Utility & Broadcast Desk Rail */}
+      <div className="px-3 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex flex-wrap items-center justify-between gap-2 theme-surface">
+        {/* Left Desk Controls */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Auto Stream Toggle */}
+          <button
+            onClick={() => setIsAutoStreaming(!isAutoStreaming)}
+            className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              isAutoStreaming
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--accent-urgent-border)]'
+                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+            }`}
+            title="Automatically receive live wire dispatches into the river"
+          >
+            <Radio
+              className={`w-3 h-3 ${
+                isAutoStreaming
+                  ? 'text-[var(--accent-urgent)] animate-pulse'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            />
+            <span>STREAM: {isAutoStreaming ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {/* Adaptive Live Wire Connection Status Pill */}
+          {isAutoStreaming && (isSseConnected || transportMode === 'poll') && (
+            <span
+              className="font-display inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[10px] font-extrabold tracking-wider uppercase bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] whitespace-nowrap select-none"
+              title={
+                transportMode === 'sse' && isSseConnected
+                  ? 'Connected to real-time SSE wire push'
+                  : 'Live 25-second delta wire sync active'
+              }
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-positive)] animate-pulse" />
+              <span>{transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC'}</span>
+            </span>
+          )}
+
+          {/* Audio Squawk Toggle */}
+          <button
+            onClick={() => setIsAudioSquawkEnabled(!isAudioSquawkEnabled)}
+            className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              isAudioSquawkEnabled
+                ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+            }`}
+            title="Read breaking FLASH and Watchlist headlines aloud when stream is ON"
+          >
+            {isAudioSquawkEnabled ? (
+              <Volume2 className="w-3.5 h-3.5 text-[var(--accent-urgent)]" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            )}
+            <span>SQUAWK: {isAudioSquawkEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {/* Watchlist Popover */}
+          <div className="relative" ref={watchlistRef}>
+            <button
+              onClick={() => {
+                setIsWatchlistOpen((prev) => !prev);
+                setIsSourceStatusOpen(false);
+                setIsThemeMenuOpen(false);
+              }}
+              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+                watchlistOnly || isWatchlistOpen
+                  ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+              }`}
+              title="Manage custom Watchlist keywords"
+            >
+              <Bell
+                className={`w-3 h-3 ${
+                  watchlistMatchCount > 0 ? 'text-[var(--accent-urgent)]' : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <span>WATCHLIST</span>
+              <span className="font-body font-semibold tabular-nums text-[10px] px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                {watchlistKeywords.length}
+              </span>
+              {watchlistMatchCount > 0 && (
+                <span className="font-body font-bold tabular-nums text-[10px] text-[var(--accent-urgent)]">
+                  · {watchlistMatchCount}
+                </span>
+              )}
+            </button>
+
+            {isWatchlistOpen && (
+              <div
+                className="absolute left-0 mt-2 w-80 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
+                style={{ boxShadow: 'var(--shadow-elevated)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-display text-xs font-extrabold tracking-tight text-[var(--text-primary)] uppercase">
+                      CUSTOM KEYWORD WATCHLIST
+                    </h4>
+                    <p className="font-body text-[11px] font-medium text-[var(--text-muted)] mt-0.5">
+                      Matching dispatches receive an urgent left spine &amp; optional Squawk alert.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setIsWatchlistOpen(false)}
+                    className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    aria-label="Close watchlist"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleKeywordSubmit} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newKeyword}
+                    onChange={(e) => setNewKeyword(e.target.value)}
+                    placeholder="Add keyword (e.g. RBI, Nifty, SEBI)..."
+                    className="flex-1 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="font-display flex items-center gap-1 px-3 py-1.5 rounded-lg wire-accent-btn text-[11px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>ADD</span>
+                  </button>
+                </form>
+
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                  {watchlistKeywords.length === 0 ? (
+                    <span className="font-body text-[11px] font-medium text-[var(--text-muted)]">
+                      No keywords saved yet.
+                    </span>
+                  ) : (
+                    watchlistKeywords.map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-body text-xs font-semibold text-[var(--text-primary)]"
+                      >
+                        <span>{kw}</span>
+                        <button
+                          onClick={() => onRemoveWatchlistKeyword(kw)}
+                          className="text-[var(--text-muted)] hover:text-[var(--accent-urgent)] transition-colors cursor-pointer"
+                          aria-label={`Remove ${kw}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                  <button
+                    onClick={() => setWatchlistOnly(!watchlistOnly)}
+                    className={`font-display flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                      watchlistOnly
+                        ? 'bg-[var(--accent-urgent)] text-white border-[var(--accent-urgent)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <Filter className="w-3 h-3" />
+                    <span>
+                      {watchlistOnly ? 'WATCHLIST ONLY' : `FILTER MATCHES (${watchlistMatchCount})`}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={onTestSquawk}
+                    className="font-display flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                    title="Test browser voice squawk alert"
+                  >
+                    <Volume2 className="w-3 h-3 text-[var(--accent-urgent)]" />
+                    <span>TEST SQUAWK</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Source Status & Per-Publisher Mute Popover */}
+          <div className="relative" ref={sourceStatusRef}>
+            <button
+              onClick={() => {
+                setIsSourceStatusOpen((prev) => !prev);
+                setIsWatchlistOpen(false);
+                setIsThemeMenuOpen(false);
+              }}
+              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+                isSourceStatusOpen || mutedSources.length > 0
+                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+              }`}
+              title="Inspect RSS wire health, failover status, and mute specific publishers"
+            >
+              <Server className="w-3 h-3 text-[var(--accent-primary)]" />
+              <span>SOURCES</span>
+              <span className="font-body font-semibold tabular-nums text-[10px] px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--accent-positive)]">
+                {healthCounts.live + healthCounts.failover}/{healthCounts.total || '—'}
+              </span>
+              {mutedSources.length > 0 && (
+                <span className="font-body font-semibold tabular-nums text-[10px] text-[var(--accent-warning)]">
+                  · {mutedSources.length} muted
+                </span>
+              )}
+            </button>
+
+            {isSourceStatusOpen && (
+              <div
+                className="absolute left-0 mt-2 w-[340px] sm:w-[440px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
+                style={{ boxShadow: 'var(--shadow-elevated)' }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-display text-xs font-extrabold tracking-tight text-[var(--text-primary)] uppercase">
+                      WIRE SOURCE DIRECTORY &amp; MUTES
+                    </h4>
+                    <p className="font-body text-[11px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                      <span className="text-[var(--accent-positive)] font-semibold">
+                        {healthCounts.live} Live
+                      </span>
+                      {' · '}
+                      <span className="text-[var(--accent-warning)] font-semibold">
+                        {healthCounts.failover} Failover
+                      </span>
+                      {' · '}
+                      <span className="text-[var(--accent-urgent)] font-semibold">
+                        {healthCounts.error} Error
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {mutedSources.length > 0 && (
+                      <button
+                        onClick={onClearMutedSources}
+                        className="font-display px-2 py-1 rounded text-[10px] font-extrabold uppercase bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border border-[var(--accent-warning-border)] cursor-pointer"
+                      >
+                        UNMUTE ALL ({mutedSources.length})
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setIsSourceStatusOpen(false)}
+                      className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      aria-label="Close source status"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={sourceFilterText}
+                  onChange={(e) => setSourceFilterText(e.target.value)}
+                  placeholder="Filter wires (e.g. Moneycontrol, SEBI, Reuters)..."
+                  className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                />
+
+                <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-elevated)]">
+                  {filteredSources.length === 0 ? (
+                    <div className="p-4 text-center font-body text-xs text-[var(--text-muted)] font-medium">
+                      {sourceHealth.length === 0
+                        ? 'Syncing verified RSS wires...'
+                        : 'No sources match filter.'}
+                    </div>
+                  ) : (
+                    filteredSources.map((src) => {
+                      const pubKey = getPublisherMeta(src.name).canonicalKey;
+                      const isMuted = mutedSet.has(pubKey) || mutedSet.has(src.name.toLowerCase());
+                      const statusDot =
+                        src.status === 'live'
+                          ? 'bg-[var(--accent-positive)]'
+                          : src.status === 'failover'
+                          ? 'bg-[var(--accent-warning)]'
+                          : src.status === 'error'
+                          ? 'bg-[var(--accent-urgent)]'
+                          : 'bg-[var(--text-muted)]';
+                      const statusLabel =
+                        src.status === 'live'
+                          ? 'LIVE'
+                          : src.status === 'failover'
+                          ? 'G-FAILOVER'
+                          : src.status === 'error'
+                          ? 'ERR'
+                          : 'WAIT';
+
+                      return (
+                        <div
+                          key={src.id}
+                          className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                            isMuted ? 'opacity-55' : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
+                              <span className="font-display font-bold text-[var(--text-primary)] truncate">
+                                {src.name}
+                              </span>
+                              {src.isGoogleNews && (
+                                <span className="inline-flex items-center justify-center w-4 h-4 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] shrink-0">
+                                  G
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                              <span className="font-display uppercase font-bold">{statusLabel}</span>
+                              <span>·</span>
+                              <span>{src.itemCount} items</span>
+                              {typeof src.latencyMs === 'number' && (
+                                <>
+                                  <span>·</span>
+                                  <span>{src.latencyMs}ms</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            onClick={() => onToggleMuteSource(pubKey)}
+                            className={`font-display flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold uppercase border transition-colors cursor-pointer shrink-0 ${
+                              isMuted
+                                ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
+                                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                            }`}
+                            title={isMuted ? `Unmute ${src.name}` : `Mute ${src.name}`}
+                          >
+                            {isMuted ? (
+                              <>
+                                <EyeOff className="w-3 h-3" />
+                                <span>MUTED</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3 h-3" />
+                                <span>MUTE</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Saved Bookmarks */}
+          <button
+            onClick={onOpenBookmarks}
+            className="font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer"
+          >
+            <BookmarkCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span>SAVED ({bookmarkedCount})</span>
+          </button>
+        </div>
+
+        {/* Right Utility: Keyboard Hints, Theme Switcher, Light/Dark Toggle & Live IST Clock */}
+        <div className="flex items-center gap-2">
+          <span className="hidden 2xl:inline-flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mr-1">
+            <span>J/K Nav</span>
+            <span className="opacity-40">·</span>
+            <span>Enter Read</span>
+            <span className="opacity-40">·</span>
+            <span>S Save</span>
+            <span className="opacity-40">·</span>
+            <span>/ Search</span>
+          </span>
+
+          {/* 5-Theme Swatch Switcher */}
+          <div className="relative" ref={themeMenuRef}>
+            <button
+              onClick={() => {
+                setIsThemeMenuOpen((prev) => !prev);
+                setIsWatchlistOpen(false);
+                setIsSourceStatusOpen(false);
+              }}
+              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap cursor-pointer ${
+                isThemeMenuOpen
+                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+              }`}
+              title="Switch broadcast color theme (5 calibrated palettes)"
+              aria-label="Choose broadcast theme"
+            >
+              <Palette className="w-3 h-3 text-[var(--accent-primary)]" />
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{
+                  backgroundColor:
+                    themeMode === 'dark'
+                      ? activeThemeDef.darkSwatch.accent
+                      : activeThemeDef.lightSwatch.accent,
+                }}
+              />
+              <span className="hidden sm:inline">{activeThemeDef.shortLabel}</span>
+            </button>
+
+            {isThemeMenuOpen && (
+              <div
+                className="absolute right-0 mt-2 w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
+                style={{ boxShadow: 'var(--shadow-elevated)' }}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)]">
+                    BROADCAST THEME ({themeMode.toUpperCase()})
+                  </span>
+                  <span className="font-body text-[10px] text-[var(--text-muted)]">
+                    5 Palettes
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  {THEME_DEFINITIONS.map((themeDef) => {
+                    const isSelected = themeDef.id === themeId;
+                    const swatch =
+                      themeMode === 'dark' ? themeDef.darkSwatch : themeDef.lightSwatch;
+
+                    return (
+                      <button
+                        key={themeDef.id}
+                        onClick={() => {
+                          onSelectTheme(themeDef.id);
+                          setIsThemeMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2.5 cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
+                            : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className="w-7 h-7 rounded-md border border-[var(--border-strong)] flex items-center justify-center gap-0.5 shrink-0"
+                            style={{ backgroundColor: swatch.canvas }}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: swatch.accent }}
+                            />
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: swatch.urgent }}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-display text-[11px] font-extrabold uppercase tracking-tight text-[var(--text-primary)] truncate">
+                              {themeDef.name}
+                            </div>
+                            <div className="font-body text-[10px] text-[var(--text-muted)] truncate">
+                              {themeDef.tagline}
+                            </div>
+                          </div>
+                        </div>
+
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 1-Click Smooth Light / Dark Mode Toggle */}
+          <button
+            onClick={onToggleThemeMode}
+            className="font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
+            title={themeMode === 'dark' ? 'Switch to Light Broadcast Mode' : 'Switch to Dark Broadcast Mode'}
+            aria-label={themeMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {themeMode === 'dark' ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+                <span className="hidden sm:inline">LIGHT</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <span className="hidden sm:inline">DARK</span>
+              </>
+            )}
+          </button>
+
+          {/* Live IST Clock */}
+          <span className="font-body flex items-center gap-1.5 text-[var(--text-primary)] font-semibold tabular-nums bg-[var(--bg-surface)] px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[11px]">
+            <Clock className="w-3 h-3 text-[var(--accent-urgent)]" />
+            {timeString}
+          </span>
+        </div>
+      </div>
+
+      {/* Tier 2: Brand Wordmark, Wire Search & Primary Desk Actions */}
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 py-2.5 flex flex-col md:flex-row items-center justify-between gap-2.5">
+        <div className="flex items-center shrink-0">
+          <LiveWireLogo size="md" isLive={isAutoStreaming} />
+        </div>
+
+        {/* Search Input + Live Google News Pull */}
+        <div className="flex items-center gap-2 w-full md:flex-1 md:max-w-xl">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3 top-2.5 w-4 h-4 text-[var(--text-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder="Search wire or pull live Google News (press /)..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg pl-9 pr-9 py-2 font-body text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder-[var(--text-muted)] transition-colors focus:outline-none focus:border-[var(--accent-primary)]"
+            />
+            {searchQuery ? (
+              <button
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-2 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer p-0.5"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <span className="hidden sm:inline-flex items-center justify-center absolute right-2.5 top-2 px-1.5 py-0.5 font-display text-[10px] font-bold text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded pointer-events-none">
+                /
+              </span>
+            )}
+          </div>
+
+          <button
+            onClick={() =>
+              onPullGoogleNewsSearch(searchQuery.trim() || 'India markets breaking news')
+            }
+            disabled={isPullingGoogleNews}
+            className={`font-display flex items-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              searchQuery.trim()
+                ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+            } ${isPullingGoogleNews ? 'opacity-60 cursor-not-allowed' : ''}`}
+            title={
+              searchQuery.trim()
+                ? `Pull live Google News dispatches for "${searchQuery.trim()}"`
+                : 'Pull fresh dispatches from Google News RSS'
+            }
+          >
+            {isPullingGoogleNews ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+            ) : (
+              <Globe className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            )}
+            <span className="hidden xl:inline">
+              {isPullingGoogleNews ? 'PULLING...' : 'PULL GOOGLE NEWS'}
+            </span>
+            <span className="xl:hidden">{isPullingGoogleNews ? 'PULLING...' : 'G-NEWS'}</span>
+          </button>
+        </div>
+
+        {/* Desk Commands & View Density Switcher */}
+        <div className="header-actions-wrapper flex flex-col sm:flex-row items-center justify-end gap-2 w-full md:w-auto shrink-0">
+          <div className="action-buttons-group grid grid-cols-2 gap-1.5 w-full md:flex md:flex-row md:w-auto md:gap-2">
+            {/* Sync RSS Feeds */}
+            <button
+              onClick={onSyncGoogleNews}
+              disabled={isSyncingGoogleNews}
+              className={`btn-sync font-display flex items-center justify-center gap-1.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-extrabold uppercase tracking-wider text-[11px] px-3 py-2 rounded-lg border border-[var(--border-subtle)] transition-colors whitespace-nowrap cursor-pointer ${
+                isSyncingGoogleNews ? 'opacity-60 cursor-not-allowed' : ''
+              }`}
+              title="Sync live RSS & Google News streams"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isSyncingGoogleNews
+                    ? 'animate-spin text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <span>{isSyncingGoogleNews ? 'SYNCING...' : 'SYNC WIRE'}</span>
+            </button>
+
+            {/* Instant 1-Hour Wire Digest */}
+            <button
+              onClick={onOpenBriefing}
+              className="btn-briefing font-display flex items-center justify-center gap-1.5 wire-accent-btn font-extrabold uppercase tracking-wider text-[11px] px-3.5 py-2 rounded-lg border border-transparent transition-colors whitespace-nowrap cursor-pointer"
+              title="Open instant client-side 1-Hour Wire Digest"
+            >
+              <Activity className="w-3.5 h-3.5 shrink-0" />
+              <span>WIRE DIGEST</span>
+            </button>
+          </div>
+
+          {/* View Density Switcher */}
+          <div className="bg-[var(--bg-elevated)] p-1 rounded-lg border border-[var(--border-subtle)] flex items-center justify-center gap-1 shrink-0">
+            <button
+              onClick={() => setDensity('compact')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'compact'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Compact Wire View"
+              aria-label="Compact Wire View"
+            >
+              <LayoutList className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setDensity('rich')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'rich'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Rich River View"
+              aria-label="Rich River View"
+            >
+              <Grid2X2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setDensity('headline_wire')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'headline_wire'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Headline Ticker View"
+              aria-label="Headline Ticker View"
+            >
+              <ListFilter className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+};

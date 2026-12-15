@@ -1,0 +1,160 @@
+import React from 'react';
+import { NewsItem } from '../types';
+import { ExternalLink, Bookmark, BookmarkCheck, Flame } from 'lucide-react';
+import { formatISTTime } from '../lib/timeUtils';
+import { sanitizeNewsText } from '../lib/stringUtils';
+import { getPublisherMeta } from '../lib/storyIntelligence';
+import { getSafeExternalUrl } from '../lib/urlUtils';
+
+interface NewsCardWireProps {
+  item: NewsItem;
+  isFocused?: boolean;
+  isSelected?: boolean;
+  onOpenStory: (item: NewsItem) => void;
+  onToggleBookmark: (id: string, e: React.MouseEvent) => void;
+  onFilterSource?: (source: string) => void;
+  activeSourceFilter?: string;
+}
+
+function formatCategoryShort(cat: string): string {
+  if (cat === 'india_markets') return 'IN MKTS';
+  if (cat === 'global_business') return 'GLB BIZ';
+  if (cat === 'tech') return 'TECH';
+  return cat.toUpperCase();
+}
+
+export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
+  ({
+    item,
+    isFocused = false,
+    isSelected = false,
+    onOpenStory,
+    onToggleBookmark,
+    onFilterSource,
+    activeSourceFilter = 'all',
+  }) => {
+    const istTime = formatISTTime(item.publishedAt, item.timestamp);
+    const pubMeta = getPublisherMeta(item.source);
+    const clusterCount = item.clusteredSources?.length || 0;
+    const watchlistMatches = item.matchedWatchlist || [];
+    const hasWatchlistMatch = watchlistMatches.length > 0;
+    const isFlash = item.urgency === 'flash';
+    const isSourceFiltered =
+      activeSourceFilter !== 'all' &&
+      activeSourceFilter.toLowerCase() === item.source.toLowerCase();
+
+    const directUrl = getSafeExternalUrl(item.url, item.title, item.source);
+
+    const leftSpineClass = isSelected
+      ? 'border-l-[3px] border-l-[var(--accent-primary)]'
+      : isFlash || hasWatchlistMatch
+      ? 'border-l-[3px] border-l-[var(--accent-urgent)]'
+      : '';
+
+    return (
+      <div
+        onClick={() => onOpenStory(item)}
+        className={`wire-row-opt group border-b border-[var(--border-subtle)] px-3 py-2.5 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 text-xs ${
+          isSelected
+            ? 'bg-[var(--bg-hover)]'
+            : isFocused
+            ? 'bg-[var(--bg-hover)]'
+            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
+        } ${leftSpineClass}`}
+      >
+        {/* Left Terminal Columns: Timestamp + FLASH + Category */}
+        <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+          <span className="font-body font-semibold tabular-nums text-[var(--text-primary)] text-[11px] sm:text-xs w-[86px] sm:w-[92px] shrink-0">
+            {istTime}
+          </span>
+
+          {isFlash && (
+            <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-urgent-border)] uppercase text-[9px] sm:text-[10px] shrink-0">
+              <Flame className="w-2.5 h-2.5" />
+              FLASH
+            </span>
+          )}
+
+          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] w-[76px] truncate tracking-wider">
+            [{formatCategoryShort(item.category)}]
+          </span>
+        </div>
+
+        {/* Center Headline */}
+        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
+          <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight">
+            {sanitizeNewsText(item.title)}
+          </span>
+
+          {/* Right Clickable Publisher + Actions */}
+          <div className="flex items-center gap-2 shrink-0 ml-auto pl-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFilterSource?.(item.source);
+              }}
+              className={`hidden md:inline-flex items-center gap-1.5 font-body font-semibold text-[var(--text-primary)] text-[11px] px-2 py-0.5 rounded border whitespace-nowrap transition-colors cursor-pointer ${
+                isSourceFiltered ? 'ring-1 ring-[var(--accent-primary)]' : ''
+              }`}
+              style={{
+                borderColor: isSourceFiltered ? 'var(--accent-primary)' : pubMeta.borderColor,
+                backgroundColor: pubMeta.bgTint,
+              }}
+              title={
+                isSourceFiltered
+                  ? `Clear filter for ${item.source}`
+                  : `Filter stream by ${item.source}`
+              }
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: pubMeta.dotColor }}
+              />
+              <span className="max-w-[125px] truncate">{item.source}</span>
+              {item.isGoogleNews && (
+                <span
+                  className="inline-flex items-center justify-center w-3.5 h-3.5 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] shrink-0"
+                  title="Aggregated live via Google News RSS"
+                >
+                  G
+                </span>
+              )}
+              {clusterCount > 0 && (
+                <span className="font-body font-bold tabular-nums text-[10px] text-[var(--text-primary)]">
+                  +{clusterCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={(e) => onToggleBookmark(item.id, e)}
+              className="p-1 text-[var(--text-muted)] hover:text-[var(--accent-primary)] transition-colors cursor-pointer"
+              aria-label="Toggle save"
+            >
+              {item.bookmarked ? (
+                <BookmarkCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              ) : (
+                <Bookmark className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <a
+              href={directUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              title={`Open original article on ${item.source}`}
+              aria-label={`Open ${item.source}`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+
+NewsCardWire.displayName = 'NewsCardWire';

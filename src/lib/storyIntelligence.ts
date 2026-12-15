@@ -1,0 +1,895 @@
+import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource } from '../types';
+
+// Strict English-only script gatekeeper: rejects Devanagari (Hindi), Indic, Arabic, and CJK scripts
+export const NON_ENGLISH_SCRIPT_REGEX = /[\u0900-\u097F\u0980-\u0DFF\u0600-\u06FF\u4E00-\u9FFF]/;
+
+export function containsNonEnglishScript(text?: string | null): boolean {
+  if (!text) return false;
+  return NON_ENGLISH_SCRIPT_REGEX.test(text);
+}
+
+export function isEnglishOnlyItem(
+  item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string }
+): boolean {
+  if (!item.title || containsNonEnglishScript(item.title)) return false;
+  if (item.summary && containsNonEnglishScript(item.summary)) return false;
+  if (item.fullContent && containsNonEnglishScript(item.fullContent)) return false;
+  return true;
+}
+
+export interface PublisherMeta {
+  canonicalKey: string;
+  dotColor: string;
+  borderColor: string;
+  bgTint: string;
+  labelColor: string;
+}
+
+export function getPublisherMeta(source: string): PublisherMeta {
+  const s = (source || 'Wire').toLowerCase();
+
+  if (s.includes('sebi')) {
+    return {
+      canonicalKey: 'sebi',
+      dotColor: '#F43F5E',
+      borderColor: 'rgba(244, 63, 94, 0.45)',
+      bgTint: 'rgba(244, 63, 94, 0.10)',
+      labelColor: '#FDA4AF',
+    };
+  }
+  if (s.includes('pib')) {
+    return {
+      canonicalKey: 'pib',
+      dotColor: '#6366F1',
+      borderColor: 'rgba(99, 102, 241, 0.45)',
+      bgTint: 'rgba(99, 102, 241, 0.10)',
+      labelColor: '#A5B4FC',
+    };
+  }
+  if (s.includes('businessline') || s.includes('business line')) {
+    return {
+      canonicalKey: 'hindu-businessline',
+      dotColor: '#38BDF8',
+      borderColor: 'rgba(56, 189, 248, 0.35)',
+      bgTint: 'rgba(56, 189, 248, 0.08)',
+      labelColor: '#7DD3FC',
+    };
+  }
+  if (s.includes('the hindu') || s.includes('hindu')) {
+    return {
+      canonicalKey: 'the-hindu',
+      dotColor: '#3B82F6',
+      borderColor: 'rgba(59, 130, 246, 0.35)',
+      bgTint: 'rgba(59, 130, 246, 0.08)',
+      labelColor: '#93C5FD',
+    };
+  }
+  if (s.includes('times of india') || s === 'toi' || s.startsWith('toi ')) {
+    return {
+      canonicalKey: 'times-of-india',
+      dotColor: '#EF4444',
+      borderColor: 'rgba(239, 68, 68, 0.35)',
+      bgTint: 'rgba(239, 68, 68, 0.08)',
+      labelColor: '#FCA5A5',
+    };
+  }
+  if (s.includes('ndtv profit')) {
+    return {
+      canonicalKey: 'ndtv-profit',
+      dotColor: '#FB923C',
+      borderColor: 'rgba(251, 146, 60, 0.40)',
+      bgTint: 'rgba(251, 146, 60, 0.08)',
+      labelColor: '#FDBA74',
+    };
+  }
+  if (s.includes('ndtv')) {
+    return {
+      canonicalKey: 'ndtv',
+      dotColor: '#F97316',
+      borderColor: 'rgba(249, 115, 22, 0.35)',
+      bgTint: 'rgba(249, 115, 22, 0.08)',
+      labelColor: '#FDBA74',
+    };
+  }
+  if (s.includes('moneycontrol')) {
+    return {
+      canonicalKey: 'moneycontrol',
+      dotColor: '#10B981',
+      borderColor: 'rgba(16, 185, 129, 0.35)',
+      bgTint: 'rgba(16, 185, 129, 0.08)',
+      labelColor: '#6EE7B7',
+    };
+  }
+  if (s.includes('livemint') || s.includes('mint')) {
+    return {
+      canonicalKey: 'livemint',
+      dotColor: '#F59E0B',
+      borderColor: 'rgba(245, 158, 11, 0.35)',
+      bgTint: 'rgba(245, 158, 11, 0.08)',
+      labelColor: '#FCD34D',
+    };
+  }
+  if (s.includes('reuters')) {
+    return {
+      canonicalKey: 'reuters',
+      dotColor: '#FB923C',
+      borderColor: 'rgba(251, 146, 60, 0.35)',
+      bgTint: 'rgba(251, 146, 60, 0.08)',
+      labelColor: '#FED7AA',
+    };
+  }
+  if (s.includes('economic times') || s.startsWith('et ')) {
+    return {
+      canonicalKey: 'economic-times',
+      dotColor: '#EAB308',
+      borderColor: 'rgba(234, 179, 8, 0.32)',
+      bgTint: 'rgba(234, 179, 8, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('cnbc')) {
+    return {
+      canonicalKey: 'cnbc',
+      dotColor: '#06B6D4',
+      borderColor: 'rgba(6, 182, 212, 0.32)',
+      bgTint: 'rgba(6, 182, 212, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('indian express')) {
+    return {
+      canonicalKey: 'indian-express',
+      dotColor: '#F43F5E',
+      borderColor: 'rgba(244, 63, 94, 0.32)',
+      bgTint: 'rgba(244, 63, 94, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('bbc')) {
+    return {
+      canonicalKey: 'bbc',
+      dotColor: '#DC2626',
+      borderColor: 'rgba(220, 38, 38, 0.32)',
+      bgTint: 'rgba(220, 38, 38, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('bloomberg')) {
+    return {
+      canonicalKey: 'bloomberg',
+      dotColor: '#A855F7',
+      borderColor: 'rgba(168, 85, 247, 0.35)',
+      bgTint: 'rgba(168, 85, 247, 0.08)',
+      labelColor: '#D8B4FE',
+    };
+  }
+  if (s.includes('financial times') || s === 'ft') {
+    return {
+      canonicalKey: 'financial-times',
+      dotColor: '#F472B6',
+      borderColor: 'rgba(244, 114, 182, 0.32)',
+      bgTint: 'rgba(244, 114, 182, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('wall street') || s.includes('wsj')) {
+    return {
+      canonicalKey: 'wsj',
+      dotColor: '#94A3B8',
+      borderColor: 'rgba(148, 163, 184, 0.35)',
+      bgTint: 'rgba(148, 163, 184, 0.08)',
+      labelColor: '#E2E8F0',
+    };
+  }
+  if (s.includes('business standard')) {
+    return {
+      canonicalKey: 'business-standard',
+      dotColor: '#FB7185',
+      borderColor: 'rgba(251, 113, 133, 0.32)',
+      bgTint: 'rgba(251, 113, 133, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('hacker news') || s.includes('inc42')) {
+    return {
+      canonicalKey: s.includes('inc42') ? 'inc42' : 'hacker-news',
+      dotColor: '#F97316',
+      borderColor: 'rgba(249, 115, 22, 0.32)',
+      bgTint: 'rgba(249, 115, 22, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('phys.org') || s.includes('space.com')) {
+    return {
+      canonicalKey: s.includes('space') ? 'space-com' : 'phys-org',
+      dotColor: '#818CF8',
+      borderColor: 'rgba(129, 140, 248, 0.35)',
+      bgTint: 'rgba(129, 140, 248, 0.08)',
+      labelColor: '#C7D2FE',
+    };
+  }
+  if (s.includes('yahoo finance') || s.includes('investing.com') || s.includes('marketwatch')) {
+    return {
+      canonicalKey: s.includes('yahoo') ? 'yahoo-finance' : s.includes('investing') ? 'investing-com' : 'marketwatch',
+      dotColor: '#22C55E',
+      borderColor: 'rgba(34, 197, 94, 0.32)',
+      bgTint: 'rgba(34, 197, 94, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('rbi')) {
+    return {
+      canonicalKey: 'rbi',
+      dotColor: '#F43F5E',
+      borderColor: 'rgba(244, 63, 94, 0.45)',
+      bgTint: 'rgba(244, 63, 94, 0.10)',
+      labelColor: '#FDA4AF',
+    };
+  }
+  if (s.includes('financial express')) {
+    return {
+      canonicalKey: 'financial-express',
+      dotColor: '#14B8A6',
+      borderColor: 'rgba(20, 184, 166, 0.35)',
+      bgTint: 'rgba(20, 184, 166, 0.08)',
+      labelColor: '#99F6E4',
+    };
+  }
+  if (s.includes('nikkei') || s.includes('barron') || s.includes('seeking alpha')) {
+    return {
+      canonicalKey: s.includes('nikkei') ? 'nikkei-asia' : 'barrons-sa',
+      dotColor: '#38BDF8',
+      borderColor: 'rgba(56, 189, 248, 0.35)',
+      bgTint: 'rgba(56, 189, 248, 0.08)',
+      labelColor: '#BAE6FD',
+    };
+  }
+  if (s.includes('nytimes') || s.includes('new york times') || s.includes('ap news') || s.includes('associated press')) {
+    return {
+      canonicalKey: s.includes('ap') ? 'ap-news' : 'nytimes',
+      dotColor: '#E2E8F0',
+      borderColor: 'rgba(226, 232, 240, 0.35)',
+      bgTint: 'rgba(226, 232, 240, 0.08)',
+      labelColor: '#F1F5F9',
+    };
+  }
+  if (s.includes('hindustan times') || s.includes('deccan herald') || s.includes('scroll') || s.includes('the wire')) {
+    return {
+      canonicalKey: s.includes('hindustan')
+        ? 'hindustan-times'
+        : s.includes('deccan')
+        ? 'deccan-herald'
+        : s.includes('scroll')
+        ? 'scroll-in'
+        : 'the-wire',
+      dotColor: '#60A5FA',
+      borderColor: 'rgba(96, 165, 250, 0.32)',
+      bgTint: 'rgba(96, 165, 250, 0.08)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('npr') || s.includes('dw ') || s.includes('france 24') || s.includes('scmp')) {
+    return {
+      canonicalKey: s.includes('npr')
+        ? 'npr'
+        : s.includes('dw')
+        ? 'dw-news'
+        : s.includes('france')
+        ? 'france-24'
+        : 'scmp',
+      dotColor: '#38BDF8',
+      borderColor: 'rgba(56, 189, 248, 0.32)',
+      bgTint: 'rgba(56, 189, 248, 0.07)',
+      labelColor: '#CBD5E1',
+    };
+  }
+  if (s.includes('venturebeat') || s.includes('mit tech') || s.includes('entrackr') || s.includes('sciencedaily')) {
+    return {
+      canonicalKey: s.includes('venturebeat')
+        ? 'venturebeat'
+        : s.includes('mit')
+        ? 'mit-tech-review'
+        : s.includes('entrackr')
+        ? 'entrackr'
+        : 'sciencedaily',
+      dotColor: '#A78BFA',
+      borderColor: 'rgba(167, 139, 250, 0.35)',
+      bgTint: 'rgba(167, 139, 250, 0.08)',
+      labelColor: '#DDD6FE',
+    };
+  }
+
+  return {
+    canonicalKey: s.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'wire',
+    dotColor: '#64748B',
+    borderColor: 'var(--border-subtle)',
+    bgTint: 'var(--bg-subtle)',
+    labelColor: 'var(--text-secondary)',
+  };
+}
+
+// Strict high-impact FLASH classification:
+// Only genuine high-impact dispatches (major court rulings, RBI/SEBI/central bank policy moves,
+// geopolitical escalations, major launches/disasters) receive 'flash'.
+const FLASH_PATTERNS: RegExp[] = [
+  // Major Court Rulings
+  /\b(supreme court|constitution bench|high court|cji|chief justice)\b.*\b(verdict|ruling|strikes down|quashes|stays|upholds|convicts|acquits|orders|grants bail|rejects bail|notice|landmark)\b/i,
+  /\b(verdict|landmark ruling|strikes down|quashes|stay order)\b.*\b(supreme court|high court|tribunal|nclt)\b/i,
+
+  // RBI / SEBI / Central Bank / Macro Policy & Market Shock
+  /\b(rbi|reserve bank|mpc|federal reserve|fed|ecb|bank of england|boj)\b.*\b(rate cut|rate hike|repo rate|holds rates|interest rate|policy|liquidity|directive|bans|bars|penalty|monetary policy)\b/i,
+  /\b(sebi|sec|cci|ministry of finance|union cabinet|gst council)\b.*\b(ban|bans|bars|order|circular|penalty|approves|ratifies|reform|overhaul|tariff|duty|tax|bill)\b/i,
+  /\b(sensex|nifty|nasdaq|dow|s&p 500)\b.*\b(crashes|plunges|tumbles|circuit breaker|record high|all-time high|slumps|bloodbath)\b/i,
+  /\b(central banks?)\b.*\b(liquidity|rate|emergency|coordinate|facility)\b/i,
+
+  // Geopolitical Escalations & Security
+  /\b(airstrike|airstrikes|missile strike|missiles fired|ceasefire|declares war|war escalat|nuclear alert|nuclear strike|military strike|border clash|troops deployed|terror attack|assassination|coup|martial law|sanctions imposed|embargo|hostage crisis)\b/i,
+  /\b(iran|israel|gaza|ukraine|russia|china|taiwan|pakistan|north korea|nato)\b.*\b(strike|strikes|missile|attack|ceasefire|invasion|sanctions|retaliat|escalation|troops)\b/i,
+
+  // Major Launches, Breakthroughs & Disasters
+  /\b(isro|nasa|spacex|esa)\b.*\b(launch|launches|orbital insertion|liftoff|mission|splashdown|docking|moon|mars|satellite)\b/i,
+  /\b(earthquake|tsunami|cyclone|hurricane|typhoon|wildfire|flood alert|red alert|landslide|volcano|plane crash|aircraft crash|train derail|rail accident|mass casualty|explosion|blast|nationwide outage|blackout|emergency declared)\b/i,
+];
+
+const DEVELOPING_PATTERNS: RegExp[] = [
+  /\b(breaking|urgent|alert|developing|parliament|lok sabha|rajya sabha|election commission|inflation|gdp|rupee|ipo|merger|acquisition|antitrust|cyberattack|data breach|zero-day|strike|protest|summit|treaty|trade pact)\b/i,
+];
+
+const LOW_URGENCY_EXCLUSIONS: RegExp[] = [
+  /\b(horoscope|astrology|box office|trailer|teaser|celebrity|gossip|fashion|recipe|lifestyle|quiz|wordle|crossword|fantasy xi|dream11|playing xi|match preview|how to watch|live streaming|birthdays|viral video|meme|bigg boss|net worth)\b/i,
+];
+
+export function classifyStrictUrgency(
+  title: string,
+  summary: string = '',
+  category?: NewsCategory,
+  originalUrgency?: UrgencyLevel
+): UrgencyLevel {
+  const combined = `${title} ${summary}`.trim();
+
+  if (LOW_URGENCY_EXCLUSIONS.some((rx) => rx.test(combined))) {
+    return 'standard';
+  }
+
+  if (FLASH_PATTERNS.some((rx) => rx.test(combined))) {
+    return 'flash';
+  }
+
+  if (category === 'entertainment' || category === 'sports') {
+    return originalUrgency === 'bulletin' ? 'bulletin' : 'standard';
+  }
+
+  if (DEVELOPING_PATTERNS.some((rx) => rx.test(combined))) {
+    return 'developing';
+  }
+
+  if (originalUrgency === 'bulletin') {
+    return 'bulletin';
+  }
+
+  return 'standard';
+}
+
+/**
+ * Normalize legacy 'finance' category into either 'india_markets' or 'global_business'
+ * without dropping or reordering any items.
+ */
+export function normalizeCategory(
+  item: Pick<NewsItem, 'category' | 'source' | 'title' | 'summary' | 'location'>
+): NewsCategory {
+  if (item.category !== 'finance') return item.category;
+  const txt = `${item.source} ${item.title} ${item.summary} ${item.location || ''}`.toLowerCase();
+  if (
+    /\b(india|indian|nifty|sensex|bse|nse|rbi|sebi|rupee|mumbai|delhi|moneycontrol|livemint|economic times|et markets|business standard|cnbc-tv18|ndtv profit|businessline)\b/i.test(
+      txt
+    )
+  ) {
+    return 'india_markets';
+  }
+  return 'global_business';
+}
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after',
+  'amid', 'about', 'under', 'above', 'more', 'than', 'will', 'have', 'has', 'had',
+  'been', 'being', 'were', 'was', 'are', 'not', 'but', 'all', 'its', 'their', 'our',
+  'your', 'his', 'her', 'who', 'what', 'when', 'where', 'why', 'how', 'can', 'may',
+  'could', 'would', 'should', 'says', 'said', 'say', 'report', 'reports', 'reported',
+  'news', 'live', 'updates', 'update', 'latest', 'breaking', 'watch', 'video', 'today',
+  'just', 'now', 'new', 'first', 'next', 'top', 'big', 'key', 'here', 'know', 'check',
+  'out', 'off', 'back', 'down', 'near', 'still', 'also', 'very', 'much', 'most', 'some',
+  'such', 'only', 'then', 'them', 'they', 'there', 'these', 'those', 'while', 'during',
+  'between', 'through', 'against', 'before', 'since', 'until', 'without', 'within',
+  'india', 'indian', 'global', 'world', 'story', 'full', 'details', 'ahead', 'set',
+]);
+
+const IMPORTANT_SHORT_TOKENS = new Set([
+  'ai', 'ev', 'uk', 'us', 'un', 'eu', 'f1', 'pm', 'cm', 'it', 'sc', 'hc', 'ed', 'cbi',
+  'rbi', 'sebi', 'gst', 'upi', 'ipo', 'gdp', 'fed', 'ecb', 'imf', 'wto', 'oil', 'war', 'pib',
+]);
+
+export function extractHeadlineTokens(title: string): Set<string> {
+  const cleaned = title
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const words = cleaned.split(' ');
+  const tokens = new Set<string>();
+
+  for (const w of words) {
+    if (!w) continue;
+    if (IMPORTANT_SHORT_TOKENS.has(w)) {
+      tokens.add(w);
+      continue;
+    }
+    if (w.length < 3 || STOP_WORDS.has(w)) continue;
+    let stem = w;
+    if (stem.length > 5 && stem.endsWith('ing')) stem = stem.slice(0, -3);
+    else if (stem.length > 4 && stem.endsWith('ies')) stem = stem.slice(0, -3) + 'y';
+    else if (stem.length > 4 && stem.endsWith('es') && !stem.endsWith('ses')) stem = stem.slice(0, -2);
+    else if (stem.length > 4 && stem.endsWith('s') && !stem.endsWith('ss')) stem = stem.slice(0, -1);
+    tokens.add(stem);
+  }
+
+  return tokens;
+}
+
+function areHeadlinesSameStory(tokensA: Set<string>, tokensB: Set<string>): boolean {
+  if (tokensA.size < 2 || tokensB.size < 2) return false;
+
+  let shared = 0;
+  let sharedSpecific = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) {
+      shared++;
+      if (t.length >= 5 || IMPORTANT_SHORT_TOKENS.has(t)) {
+        sharedSpecific++;
+      }
+    }
+  }
+
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  const overlapCoeff = shared / minSize;
+  const unionSize = tokensA.size + tokensB.size - shared;
+  const jaccard = shared / unionSize;
+
+  if (shared >= 3 && (overlapCoeff >= 0.45 || jaccard >= 0.34)) return true;
+  if (shared >= 2 && sharedSpecific >= 2 && overlapCoeff >= 0.65) return true;
+  return false;
+}
+
+export function getWatchlistMatches(item: NewsItem, keywords: string[]): string[] {
+  if (!keywords || keywords.length === 0) return [];
+  const clusterTitles = (item.clusteredSources || []).map((c) => c.title).join(' ');
+  const haystack = `${item.title} ${item.summary} ${item.tags.join(' ')} ${item.source} ${clusterTitles}`.toLowerCase();
+
+  const matches: string[] = [];
+  for (const rawKw of keywords) {
+    const kw = rawKw.trim();
+    if (!kw) continue;
+    const escaped = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+    if (rx.test(haystack)) {
+      matches.push(kw);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Matches sub-filter pills for India Markets and Global Business views without
+ * altering chronological ordering or capping stream items.
+ */
+export function matchesMarketSubFilter(item: NewsItem, subFilter: string): boolean {
+  if (!subFilter || subFilter === 'all') return true;
+  const text = `${item.subCategory || ''} ${item.source} ${item.title} ${item.summary} ${item.tags.join(' ')}`.toLowerCase();
+
+  switch (subFilter) {
+    case 'markets':
+      return /\b(nifty|sensex|bank nifty|bse|nse|index|indices|market|markets|equity|equities|rally|selloff|fii|dii|futures|options|vix)\b/i.test(text);
+    case 'stocks':
+      return /\b(stock|stocks|share|shares|buzzing|ipo|dividend|buyback|target price|brokerage|earnings|q1|q2|q3|q4|profit|revenue|results|block deal)\b/i.test(text);
+    case 'economy':
+      return /\b(rbi|repo|inflation|cpi|wpi|gdp|fiscal|rupee|gst|monetary|economy|macro|exports|imports|trade deficit|forex|bond|yield)\b/i.test(text);
+    case 'regulatory':
+      return /\b(sebi|rbi|circular|order|ban|penalty|compliance|regulator|regulatory|ministry|cabinet|policy|tribunal|sat|nclt|cci|irdai)\b/i.test(text);
+    case 'companies':
+      return /\b(company|companies|corporate|ceo|board|acquisition|merger|stake|deal|tata|reliance|infosys|hdfc|icici|adani|wipro|tcs|startup|funding)\b/i.test(text);
+    case 'global_markets':
+      return /\b(wall street|s&p|nasdaq|dow|ftse|nikkei|hang seng|stocks|equities|market|markets|treasury|yield|bond|rally|slump)\b/i.test(text);
+    case 'macro':
+      return /\b(fed|federal reserve|ecb|boj|imf|world bank|inflation|gdp|recession|tariff|trade|central bank|interest rate|payroll|jobs|macro)\b/i.test(text);
+    case 'corporate':
+      return /\b(earnings|revenue|profit|ceo|merger|acquisition|antitrust|nvidia|apple|microsoft|google|amazon|meta|tesla|jpmorgan|goldman|corporate|guidance)\b/i.test(text);
+    case 'commodities':
+      return /\b(oil|brent|crude|opec|gold|silver|copper|commodity|commodities|fx|forex|dollar|euro|yen|yuan|bitcoin|crypto|natural gas|lng)\b/i.test(text);
+    default:
+      return true;
+  }
+}
+
+interface StoryCluster {
+  master: NewsItem;
+  tokens: Set<string>;
+  publishedMs: number;
+  sourcesMap: Map<string, ClusteredSource>;
+}
+
+const URGENCY_RANK: Record<UrgencyLevel, number> = {
+  flash: 4,
+  developing: 3,
+  bulletin: 2,
+  standard: 1,
+};
+
+const CATEGORY_DISPLAY_LABELS: Record<NewsCategory, string> = {
+  all: 'ALL DESKS',
+  india_markets: 'INDIA MARKETS',
+  global_business: 'GLOBAL BUSINESS',
+  india: 'INDIA',
+  world: 'WORLD',
+  tech: 'TECH & AI',
+  politics: 'POLITICS',
+  science: 'SCIENCE',
+  sports: 'SPORTS',
+  entertainment: 'ENTERTAINMENT',
+  culture: 'CULTURE',
+  finance: 'MARKETS',
+};
+
+export function formatCategoryLabel(category: NewsCategory): string {
+  return CATEGORY_DISPLAY_LABELS[category] || category.toUpperCase();
+}
+
+/**
+ * STRICT CHRONOLOGICAL STREAM PIPELINE (Zero throttling, zero capping, zero source reordering):
+ */
+export function processNewsRiver(
+  items: NewsItem[],
+  watchlistKeywords: string[],
+  mutedPublishers: string[] = []
+): NewsItem[] {
+  if (!items || items.length === 0) return [];
+
+  const mutedSet = new Set(mutedPublishers.map((m) => m.toLowerCase()));
+
+  const normalized = items
+    .filter((item) => {
+      if (!isEnglishOnlyItem(item)) return false;
+      if (mutedSet.size === 0) return true;
+      const pubKey = getPublisherMeta(item.source).canonicalKey;
+      const lowerSrc = (item.source || '').toLowerCase();
+      return !mutedSet.has(pubKey) && !mutedSet.has(lowerSrc);
+    })
+    .map((item) => {
+      const normalizedCat = normalizeCategory(item);
+      return {
+        ...item,
+        category: normalizedCat,
+        urgency: classifyStrictUrgency(item.title, item.summary, normalizedCat, item.urgency),
+        clusteredSources: [] as ClusteredSource[],
+      };
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.publishedAt).getTime() || 0;
+      const tb = new Date(b.publishedAt).getTime() || 0;
+      return tb - ta;
+    });
+
+  const clusters: StoryCluster[] = [];
+  const MAX_CLUSTER_WINDOW_MS = 36 * 60 * 60 * 1000;
+
+  for (const item of normalized) {
+    const tokens = extractHeadlineTokens(item.title);
+    const pubMs = new Date(item.publishedAt).getTime() || Date.now();
+    const pubKey = getPublisherMeta(item.source).canonicalKey;
+
+    let matchedCluster: StoryCluster | null = null;
+    for (const cluster of clusters) {
+      if (Math.abs(cluster.publishedMs - pubMs) > MAX_CLUSTER_WINDOW_MS) continue;
+      if (areHeadlinesSameStory(tokens, cluster.tokens)) {
+        matchedCluster = cluster;
+        break;
+      }
+    }
+
+    if (!matchedCluster) {
+      const sourcesMap = new Map<string, ClusteredSource>();
+      sourcesMap.set(pubKey, {
+        id: item.id,
+        source: item.source,
+        title: item.title,
+        url: item.url,
+        timestamp: item.timestamp,
+        publishedAt: item.publishedAt,
+        isGoogleNews: item.isGoogleNews,
+      });
+      clusters.push({
+        master: item,
+        tokens,
+        publishedMs: pubMs,
+        sourcesMap,
+      });
+    } else {
+      const masterPubKey = getPublisherMeta(matchedCluster.master.source).canonicalKey;
+
+      if (URGENCY_RANK[item.urgency] > URGENCY_RANK[matchedCluster.master.urgency]) {
+        matchedCluster.master.urgency = item.urgency;
+      }
+      if (item.bookmarked) {
+        matchedCluster.master.bookmarked = true;
+      }
+
+      if (pubKey !== masterPubKey && !matchedCluster.sourcesMap.has(pubKey)) {
+        matchedCluster.sourcesMap.set(pubKey, {
+          id: item.id,
+          source: item.source,
+          title: item.title,
+          url: item.url,
+          timestamp: item.timestamp,
+          publishedAt: item.publishedAt,
+          isGoogleNews: item.isGoogleNews,
+        });
+      }
+    }
+  }
+
+  return clusters
+    .map((c) => {
+      const masterPubKey = getPublisherMeta(c.master.source).canonicalKey;
+      const altSources: ClusteredSource[] = [];
+      for (const [k, v] of c.sourcesMap.entries()) {
+        if (k !== masterPubKey) {
+          altSources.push(v);
+        }
+      }
+      const finalized: NewsItem = {
+        ...c.master,
+        clusteredSources: altSources,
+      };
+      return {
+        ...finalized,
+        matchedWatchlist: getWatchlistMatches(finalized, watchlistKeywords),
+      };
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.publishedAt).getTime() || 0;
+      const tb = new Date(b.publishedAt).getTime() || 0;
+      return tb - ta;
+    });
+}
+
+function splitCleanSentences(text: string): string[] {
+  if (!text) return [];
+  return text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 24);
+}
+
+/**
+ * 100% Zero-AI Deterministic Dispatch Brief (<1ms client execution).
+ * Extracts lead facts, corroboration coverage, desk classification, and related stories.
+ */
+export function buildDeterministicBrief(
+  item: NewsItem,
+  allRiverItems: NewsItem[]
+): import('../types').DeterministicDispatchBrief {
+  const fullText = (item.fullContent || item.summary || '').trim();
+  const sentences = splitCleanSentences(fullText);
+
+  const leadDispatch =
+    sentences.slice(0, 2).join(' ') ||
+    item.summary ||
+    item.title;
+
+  const altSources = item.clusteredSources || [];
+  const totalOutlets = 1 + altSources.length;
+  const corroboratingOutlets = [item.source, ...altSources.map((c) => c.source)];
+
+  const corroborationSummary =
+    totalOutlets > 1
+      ? `Confirmed across ${totalOutlets} independent wires (${corroboratingOutlets.slice(0, 4).join(', ')}${
+          corroboratingOutlets.length > 4 ? ` +${corroboratingOutlets.length - 4} more` : ''
+        }).`
+      : `Single-source wire dispatch from ${item.source}${item.isGoogleNews ? ' via Google News aggregation' : ' direct RSS feed'}.`;
+
+  const watchlistHits = item.matchedWatchlist || [];
+  let signalReason = 'Routine chronological wire dispatch.';
+  if (item.urgency === 'flash') {
+    signalReason = 'High-impact regulatory, judicial, central bank, market shock, or geopolitical trigger detected.';
+  } else if (item.urgency === 'developing') {
+    signalReason = 'Active policy, corporate, macro, or breaking wire signal.';
+  } else if (watchlistHits.length > 0) {
+    signalReason = `Matched active desk watchlist terms: ${watchlistHits.join(', ')}.`;
+  }
+
+  const extractedBullets =
+    sentences.length >= 2
+      ? sentences.slice(0, 3)
+      : item.keyTakeaways && item.keyTakeaways.length > 0
+      ? item.keyTakeaways.slice(0, 3)
+      : [item.title];
+
+  const targetTokens = extractHeadlineTokens(item.title);
+  const scoredRelated: { story: NewsItem; score: number }[] = [];
+
+  for (const candidate of allRiverItems) {
+    if (candidate.id === item.id) continue;
+    const candTokens = extractHeadlineTokens(candidate.title);
+    let overlap = 0;
+    for (const t of targetTokens) {
+      if (candTokens.has(t)) overlap++;
+    }
+    const sameCategoryBonus = candidate.category === item.category ? 0.5 : 0;
+    if (overlap >= 1 || (sameCategoryBonus > 0 && candidate.urgency === 'flash')) {
+      scoredRelated.push({ story: candidate, score: overlap * 2 + sameCategoryBonus });
+    }
+  }
+
+  scoredRelated.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (new Date(b.story.publishedAt).getTime() || 0) - (new Date(a.story.publishedAt).getTime() || 0);
+  });
+
+  const relatedDispatches = scoredRelated.slice(0, 4).map((x) => x.story);
+
+  return {
+    leadDispatch,
+    corroboration: {
+      sourceCount: totalOutlets,
+      corroboratingOutlets,
+      summary: corroborationSummary,
+    },
+    deskClassification: {
+      urgency: item.urgency,
+      categoryLabel: formatCategoryLabel(item.category),
+      locationLabel: item.location || (item.category === 'india_markets' || item.category === 'india' ? 'INDIA' : 'GLOBAL'),
+      watchlistHits,
+      signalReason,
+    },
+    extractedBullets,
+    relatedDispatches,
+  };
+}
+
+const DIGEST_CATEGORY_ORDER: NewsCategory[] = [
+  'india_markets',
+  'global_business',
+  'india',
+  'world',
+  'tech',
+];
+
+/**
+ * 100% Zero-AI Deterministic 1-Hour Wire Digest (<1ms client execution).
+ * Computes Desk Pulse Overview, Top 5 Multi-Source Stories, Category Breakdown,
+ * and clean browser speech script.
+ */
+export function buildWireDigest(
+  items: NewsItem[],
+  activeCategory: NewsCategory = 'all'
+): import('../types').WireDigestData {
+  const now = Date.now();
+  const oneHourMs = 60 * 60 * 1000;
+  const threeHoursMs = 3 * 60 * 60 * 1000;
+
+  const scopedItems =
+    activeCategory === 'all'
+      ? items
+      : items.filter((item) => item.category === activeCategory);
+
+  const pool = scopedItems.length > 0 ? scopedItems : items;
+
+  const lastHourItems = pool.filter((item) => now - (new Date(item.publishedAt).getTime() || 0) <= oneHourMs);
+  const last3HourItems = pool.filter((item) => now - (new Date(item.publishedAt).getTime() || 0) <= threeHoursMs);
+
+  const windowItems =
+    lastHourItems.length >= 6
+      ? lastHourItems
+      : last3HourItems.length >= 6
+      ? last3HourItems
+      : pool.slice(0, 80);
+
+  const windowLabel =
+    lastHourItems.length >= 6
+      ? 'LAST 60 MINUTES'
+      : last3HourItems.length >= 6
+      ? 'LAST 3 HOURS'
+      : 'LATEST WIRE CYCLE';
+
+  let flashCount = 0;
+  let developingCount = 0;
+  const publisherCounts = new Map<string, number>();
+  const categoryCounts = new Map<NewsCategory, number>();
+
+  for (const item of windowItems) {
+    if (item.urgency === 'flash') flashCount++;
+    else if (item.urgency === 'developing') developingCount++;
+
+    publisherCounts.set(item.source, (publisherCounts.get(item.source) || 0) + 1);
+    categoryCounts.set(item.category, (categoryCounts.get(item.category) || 0) + 1);
+  }
+
+  const topPublishers = Array.from(publisherCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([name, count]) => ({ name, count }));
+
+  let dominantCategory: NewsCategory = 'india_markets';
+  let dominantCategoryCount = 0;
+  for (const [cat, count] of categoryCounts.entries()) {
+    if (count > dominantCategoryCount) {
+      dominantCategory = cat;
+      dominantCategoryCount = count;
+    }
+  }
+
+  const rankedStories = windowItems
+    .map((item) => {
+      const altCount = item.clusteredSources?.length || 0;
+      const sourceCount = 1 + altCount;
+      const priorityScore = altCount * 3 + URGENCY_RANK[item.urgency];
+      return { ...item, sourceCount, priorityScore };
+    })
+    .sort((a, b) => {
+      if (b.priorityScore !== a.priorityScore) return b.priorityScore - a.priorityScore;
+      return (new Date(b.publishedAt).getTime() || 0) - (new Date(a.publishedAt).getTime() || 0);
+    });
+
+  const topMultiSourceStories = rankedStories.slice(0, 5);
+
+  const categoryBreakdown = DIGEST_CATEGORY_ORDER.map((cat) => {
+    const catItems = pool.filter((item) => item.category === cat);
+    const catFlashes = catItems.filter((item) => item.urgency === 'flash').length;
+    return {
+      id: cat,
+      label: formatCategoryLabel(cat),
+      count: catItems.length,
+      flashCount: catFlashes,
+      stories: catItems.slice(0, 4),
+    };
+  }).filter((group) => group.count > 0);
+
+  const generatedAtLabel = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  })
+    .format(new Date())
+    .toUpperCase() + ' IST';
+
+  const audioLines = [
+    `Live Wire Desk Digest at ${generatedAtLabel}.`,
+    `${lastHourItems.length} dispatches in the past hour and ${flashCount} flash alerts across the ${windowLabel.toLowerCase()}.`,
+    `Lead desk activity is centered in ${formatCategoryLabel(dominantCategory)}.`,
+    ...topMultiSourceStories.map(
+      (s, i) =>
+        `Story ${i + 1}, ${s.urgency === 'flash' ? 'Flash Alert, ' : ''}from ${s.source}${
+          s.sourceCount > 1 ? ` and ${s.sourceCount - 1} corroborating wires` : ''
+        }: ${s.title}.`
+    ),
+  ];
+
+  return {
+    generatedAtLabel,
+    windowLabel,
+    activeLastHour: lastHourItems.length,
+    activeLast3Hours: last3HourItems.length,
+    totalPoolCount: pool.length,
+    flashCount,
+    developingCount,
+    dominantCategoryLabel: formatCategoryLabel(dominantCategory),
+    dominantCategoryCount,
+    topPublishers,
+    topMultiSourceStories,
+    categoryBreakdown,
+    audioScript: audioLines.join(' '),
+  };
+}
+

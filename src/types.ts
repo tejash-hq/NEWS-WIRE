@@ -1,0 +1,141 @@
+export type NewsCategory =
+  | 'all'
+  | 'india_markets'
+  | 'global_business'
+  | 'india'
+  | 'world'
+  | 'tech'
+  | 'politics'
+  | 'science'
+  | 'sports'
+  | 'entertainment'
+  | 'culture'
+  | 'finance';
+
+export type UrgencyLevel = 'flash' | 'developing' | 'bulletin' | 'standard';
+
+export type ViewDensity = 'compact' | 'rich' | 'headline_wire';
+
+export type ThemeId =
+  | 'obsidian'
+  | 'amber_desk'
+  | 'emerald_floor'
+  | 'nordic_slate'
+  | 'crimson_press';
+
+export type ThemeMode = 'dark' | 'light';
+
+export interface ClusteredSource {
+  id: string;
+  source: string;
+  title: string;
+  url?: string;
+  timestamp: string;
+  publishedAt: string;
+  isGoogleNews?: boolean;
+}
+
+export interface NewsItem {
+  id: string;
+  timestamp: string;
+  publishedAt: string;
+  title: string;
+  summary: string;
+  fullContent: string;
+  category: NewsCategory;
+  subCategory?: string;
+  source: string;
+  urgency: UrgencyLevel;
+  imageUrl?: string;
+  url?: string;
+  readTime: string;
+  keyTakeaways: string[];
+  tags: string[];
+  impactScore: number;
+  author: string;
+  location?: string;
+  isNew?: boolean;
+  isGoogleNews?: boolean;
+  bookmarked?: boolean;
+  clusteredSources?: ClusteredSource[];
+  matchedWatchlist?: string[];
+}
+
+export interface SourceHealthEntry {
+  id: string;
+  name: string;
+  domain: string;
+  category: NewsCategory;
+  status: 'live' | 'failover' | 'error' | 'pending';
+  itemCount: number;
+  lastFetchedAt: string | null;
+  latencyMs?: number;
+  error?: string;
+  isGoogleNews?: boolean;
+}
+
+export interface MarketTickerItem {
+  symbol: string;
+  label: string;
+  price: number | null;
+  change: number | null;
+  changePercent: number | null;
+  currency?: string;
+  marketState?: string;
+  error?: boolean;
+}
+
+export interface RiverFilterState {
+  category: NewsCategory;
+  subFilter: string;
+  source: string;
+  urgency: string;
+  searchQuery: string;
+  timeRange: 'all_day' | 'last_hour' | 'past_3_hours' | 'morning';
+  watchlistOnly?: boolean;
+}
+
+export interface DeterministicDispatchBrief {
+  leadDispatch: string;
+  corroboration: {
+    sourceCount: number;
+    corroboratingOutlets: string[];
+    summary: string;
+  };
+  deskClassification: {
+    urgency: UrgencyLevel;
+    categoryLabel: string;
+    locationLabel: string;
+    watchlistHits: string[];
+    signalReason: string;
+  };
+  extractedBullets: string[];
+  relatedDispatches: NewsItem[];
+}
+
+export interface WireDigestCategoryGroup {
+  id: NewsCategory;
+  label: string;
+  count: number;
+  flashCount: number;
+  stories: NewsItem[];
+}
+
+export interface WireDigestData {
+  generatedAtLabel: string;
+  windowLabel: string;
+  activeLastHour: number;
+  activeLast3Hours: number;
+  totalPoolCount: number;
+  flashCount: number;
+  developingCount: number;
+  dominantCategoryLabel: string;
+  dominantCategoryCount: number;
+  topPublishers: { name: string; count: number }[];
+  topMultiSourceStories: (NewsItem & {
+    sourceCount: number;
+    priorityScore: number;
+  })[];
+  categoryBreakdown: WireDigestCategoryGroup[];
+  audioScript: string;
+}

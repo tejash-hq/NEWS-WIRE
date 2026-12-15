@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="obsidian" data-mode="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NEWS WIRE — LIVE WIRE Executive News Terminal</title>
+    <meta
+      name="description"
+      content="Real-time executive broadcast news terminal aggregating 89+ verified English RSS and Google News wires with live market ticker, story clustering, and deterministic wire intelligence."
+    />
+    <meta property="og:title" content="NEWS WIRE — LIVE WIRE Executive News Terminal" />
+    <meta
+      property="og:description"
+      content="Real-time executive broadcast news terminal with live market ticker, multi-source clustering, and instant wire intelligence."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var validThemes = ['obsidian', 'amber_desk', 'emerald_floor', 'nordic_slate', 'crimson_press'];
+          var t = localStorage.getItem('live_wire_theme_id_v1');
+          var m = localStorage.getItem('live_wire_theme_mode_v1');
+          var theme = validThemes.indexOf(t) !== -1 ? t : 'obsidian';
+          var mode = m === 'light' || m === 'dark' ? m : 'dark';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', theme);
+          root.setAttribute('data-mode', mode);
+          if (mode === 'dark') {
+            root.classList.add('dark');
+          } else {
+            root.classList.remove('dark');
+          }
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'obsidian');
+          document.documentElement.setAttribute('data-mode', 'dark');
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
