@@ -169,7 +169,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       <aside
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
-        className="fixed inset-y-0 right-0 z-50 w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col theme-surface"
+        className="fixed inset-y-0 right-0 z-50 h-[100dvh] w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col theme-surface"
         style={{ boxShadow: 'var(--shadow-elevated)' }}
       >
         {/* Top Drawer Bar */}
@@ -338,7 +338,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   )}
                 </div>
 
-                <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[var(--text-primary)] leading-snug">
+                <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[var(--text-primary)] leading-snug break-words">
                   {cleanTitle}
                 </h2>
 
@@ -433,7 +433,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   <FileText className="w-3.5 h-3.5" />
                   <span>FULL WIRE DISPATCH</span>
                 </h3>
-                <div className="space-y-3 font-body text-xs sm:text-[13.5px] font-normal text-[var(--text-secondary)] leading-relaxed">
+                <div className="space-y-3 font-body text-xs sm:text-[13.5px] font-normal text-[var(--text-secondary)] leading-relaxed break-words">
                   {cleanedFullText
                     .split('\n\n')
                     .filter((p) => p.trim().length > 0)

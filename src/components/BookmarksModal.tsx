@@ -27,7 +27,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
       aria-label="Saved Dispatches"
     >
       <div
-        className="relative w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[85vh] theme-surface"
+        className="relative w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[90dvh] theme-surface"
         style={{ boxShadow: 'var(--shadow-elevated)' }}
       >
         <div className="h-[2px] w-full bg-[var(--accent-primary)]" />

@@ -68,7 +68,7 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
       aria-label="1-Hour Wire Digest"
     >
       <div
-        className="relative w-full max-w-4xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[88vh] theme-surface"
+        className="relative w-full max-w-4xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[90dvh] theme-surface"
         style={{ boxShadow: 'var(--shadow-elevated)' }}
       >
         {/* Top Accent Rail */}

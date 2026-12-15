@@ -82,7 +82,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
 
         {/* Center Headline */}
         <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
-          <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight">
+          <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight break-words">
             {sanitizeNewsText(item.title)}
           </span>
 

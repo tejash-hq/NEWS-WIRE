@@ -187,12 +187,12 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             )}
 
             {/* Headline — Montserrat Bold */}
-            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2">
+            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words">
               {sanitizeNewsText(item.title)}
             </h3>
 
             {/* Summary — Plus Jakarta Sans */}
-            <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-3 leading-relaxed">
+            <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-3 leading-relaxed break-words">
               {sanitizeNewsText(item.summary)}
             </p>
           </div>

@@ -241,13 +241,13 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="wire-glass-bar border-b text-[var(--text-primary)] theme-surface">
       {/* Tier 1: Utility & Broadcast Desk Rail */}
-      <div className="px-3 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex flex-wrap items-center justify-between gap-2 theme-surface">
+      <div className="px-2.5 sm:px-4 py-1 sm:py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 theme-surface">
         {/* Left Desk Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           {/* Auto Stream Toggle */}
           <button
             onClick={() => setIsAutoStreaming(!isAutoStreaming)}
-            className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
               isAutoStreaming
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--accent-urgent-border)]'
                 : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -264,7 +264,7 @@ export const Header: React.FC<HeaderProps> = ({
             <span>STREAM: {isAutoStreaming ? 'ON' : 'OFF'}</span>
           </button>
 
-          {/* Adaptive Live Wire Connection Status Pill */}
+          {/* Adaptive Live Wire Connection Status Pill (compact dot on < md) */}
           {isAutoStreaming && (isSseConnected || transportMode === 'poll') && (
             <span
               className="font-display inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[10px] font-extrabold tracking-wider uppercase bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] whitespace-nowrap select-none"
@@ -275,14 +275,16 @@ export const Header: React.FC<HeaderProps> = ({
               }
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-positive)] animate-pulse" />
-              <span>{transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC'}</span>
+              <span className="hidden md:inline">
+                {transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC'}
+              </span>
             </span>
           )}
 
           {/* Audio Squawk Toggle */}
           <button
             onClick={() => setIsAudioSquawkEnabled(!isAudioSquawkEnabled)}
-            className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
               isAudioSquawkEnabled
                 ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
                 : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -305,7 +307,7 @@ export const Header: React.FC<HeaderProps> = ({
                 setIsSourceStatusOpen(false);
                 setIsThemeMenuOpen(false);
               }}
-              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
                 watchlistOnly || isWatchlistOpen
                   ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -330,7 +332,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isWatchlistOpen && (
               <div
-                className="absolute left-0 mt-2 w-80 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -428,7 +430,7 @@ export const Header: React.FC<HeaderProps> = ({
                 setIsWatchlistOpen(false);
                 setIsThemeMenuOpen(false);
               }}
-              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
                 isSourceStatusOpen || mutedSources.length > 0
                   ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -449,7 +451,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isSourceStatusOpen && (
               <div
-                className="absolute left-0 mt-2 w-[340px] sm:w-[440px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[440px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -591,7 +593,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Saved Bookmarks */}
           <button
             onClick={onOpenBookmarks}
-            className="font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer"
+            className="font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer"
           >
             <BookmarkCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
             <span>SAVED ({bookmarkedCount})</span>
@@ -599,7 +601,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Right Utility: Keyboard Hints, Theme Switcher, Light/Dark Toggle & Live IST Clock */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <span className="hidden 2xl:inline-flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mr-1">
             <span>J/K Nav</span>
             <span className="opacity-40">·</span>
@@ -618,7 +620,7 @@ export const Header: React.FC<HeaderProps> = ({
                 setIsWatchlistOpen(false);
                 setIsSourceStatusOpen(false);
               }}
-              className={`font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap cursor-pointer ${
                 isThemeMenuOpen
                   ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -641,7 +643,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isThemeMenuOpen && (
               <div
-                className="absolute right-0 mt-2 w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between px-1">
@@ -710,7 +712,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* 1-Click Smooth Light / Dark Mode Toggle */}
           <button
             onClick={onToggleThemeMode}
-            className="font-display flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
+            className="font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
             title={themeMode === 'dark' ? 'Switch to Light Broadcast Mode' : 'Switch to Dark Broadcast Mode'}
             aria-label={themeMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
@@ -728,21 +730,62 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {/* Live IST Clock */}
-          <span className="font-body flex items-center gap-1.5 text-[var(--text-primary)] font-semibold tabular-nums bg-[var(--bg-surface)] px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[11px]">
-            <Clock className="w-3 h-3 text-[var(--accent-urgent)]" />
+          <span className="font-body flex items-center gap-1.5 text-[var(--text-primary)] font-semibold tabular-nums bg-[var(--bg-surface)] px-2 sm:px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[10px] sm:text-[11px] whitespace-nowrap">
+            <Clock className="w-3 h-3 text-[var(--accent-urgent)] shrink-0" />
             {timeString}
           </span>
         </div>
       </div>
 
       {/* Tier 2: Brand Wordmark, Wire Search & Primary Desk Actions */}
-      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 py-2.5 flex flex-col md:flex-row items-center justify-between gap-2.5">
-        <div className="flex items-center shrink-0">
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 py-2 sm:py-2.5 flex flex-col md:flex-row items-center justify-between gap-2 sm:gap-2.5">
+        {/* Mobile Row 1: Logo + View Density Switcher side-by-side (< md); Desktop: Logo */}
+        <div className="flex items-center justify-between w-full md:w-auto shrink-0 gap-2">
           <LiveWireLogo size="md" isLive={isAutoStreaming} />
+
+          {/* Mobile-only View Density Switcher paired on Logo row */}
+          <div className="md:hidden bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] flex items-center gap-0.5 shrink-0">
+            <button
+              onClick={() => setDensity('compact')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'compact'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Compact Wire View"
+              aria-label="Compact Wire View"
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setDensity('rich')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'rich'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Rich River View"
+              aria-label="Rich River View"
+            >
+              <Grid2X2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setDensity('headline_wire')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'headline_wire'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Headline Ticker View"
+              aria-label="Headline Ticker View"
+            >
+              <ListFilter className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Search Input + Live Google News Pull */}
-        <div className="flex items-center gap-2 w-full md:flex-1 md:max-w-xl">
+        <div className="flex items-center gap-1.5 sm:gap-2 w-full md:flex-1 md:max-w-xl min-w-0">
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3 top-2.5 w-4 h-4 text-[var(--text-muted)]" />
             <input
@@ -752,7 +795,7 @@ export const Header: React.FC<HeaderProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
-              className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg pl-9 pr-9 py-2 font-body text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder-[var(--text-muted)] transition-colors focus:outline-none focus:border-[var(--accent-primary)]"
+              className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg pl-9 pr-8 py-1.5 sm:py-2 font-body text-xs sm:text-sm font-medium text-[var(--text-primary)] placeholder-[var(--text-muted)] transition-colors focus:outline-none focus:border-[var(--accent-primary)]"
             />
             {searchQuery ? (
               <button
@@ -774,7 +817,7 @@ export const Header: React.FC<HeaderProps> = ({
               onPullGoogleNewsSearch(searchQuery.trim() || 'India markets breaking news')
             }
             disabled={isPullingGoogleNews}
-            className={`font-display flex items-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`font-display flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               searchQuery.trim()
                 ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
                 : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
@@ -797,14 +840,14 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </div>
 
-        {/* Desk Commands & View Density Switcher */}
-        <div className="header-actions-wrapper flex flex-col sm:flex-row items-center justify-end gap-2 w-full md:w-auto shrink-0">
+        {/* Desk Commands & Desktop View Density Switcher */}
+        <div className="header-actions-wrapper flex items-center justify-end gap-2 w-full md:w-auto shrink-0">
           <div className="action-buttons-group grid grid-cols-2 gap-1.5 w-full md:flex md:flex-row md:w-auto md:gap-2">
             {/* Sync RSS Feeds */}
             <button
               onClick={onSyncGoogleNews}
               disabled={isSyncingGoogleNews}
-              className={`btn-sync font-display flex items-center justify-center gap-1.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-extrabold uppercase tracking-wider text-[11px] px-3 py-2 rounded-lg border border-[var(--border-subtle)] transition-colors whitespace-nowrap cursor-pointer ${
+              className={`btn-sync font-display flex items-center justify-center gap-1.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-extrabold uppercase tracking-wider text-[11px] px-3 py-1.5 sm:py-2 rounded-lg border border-[var(--border-subtle)] transition-colors whitespace-nowrap cursor-pointer ${
                 isSyncingGoogleNews ? 'opacity-60 cursor-not-allowed' : ''
               }`}
               title="Sync live RSS & Google News streams"
@@ -822,7 +865,7 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Instant 1-Hour Wire Digest */}
             <button
               onClick={onOpenBriefing}
-              className="btn-briefing font-display flex items-center justify-center gap-1.5 wire-accent-btn font-extrabold uppercase tracking-wider text-[11px] px-3.5 py-2 rounded-lg border border-transparent transition-colors whitespace-nowrap cursor-pointer"
+              className="btn-briefing font-display flex items-center justify-center gap-1.5 wire-accent-btn font-extrabold uppercase tracking-wider text-[11px] px-3.5 py-1.5 sm:py-2 rounded-lg border border-transparent transition-colors whitespace-nowrap cursor-pointer"
               title="Open instant client-side 1-Hour Wire Digest"
             >
               <Activity className="w-3.5 h-3.5 shrink-0" />
@@ -830,8 +873,8 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </div>
 
-          {/* View Density Switcher */}
-          <div className="bg-[var(--bg-elevated)] p-1 rounded-lg border border-[var(--border-subtle)] flex items-center justify-center gap-1 shrink-0">
+          {/* Desktop View Density Switcher (md+) */}
+          <div className="hidden md:flex bg-[var(--bg-elevated)] p-1 rounded-lg border border-[var(--border-subtle)] items-center justify-center gap-1 shrink-0">
             <button
               onClick={() => setDensity('compact')}
               className={`p-1.5 rounded transition-colors cursor-pointer ${

@@ -114,55 +114,55 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
 
   return (
     <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-2.5 px-3 sm:px-4 theme-surface">
-      <div className="max-w-[1600px] mx-auto space-y-2">
-        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5">
-          {/* Category Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 xl:pb-0 scrollbar-none">
-            {CATEGORIES.map((cat) => {
-              const Icon = cat.icon;
-              const count = cat.id === 'all' ? totalCount : itemCounts[cat.id] || 0;
-              const isActive = filters.category === cat.id;
+      <div className="max-w-[1600px] mx-auto flex flex-col gap-2">
+        {/* Row 1: All 11 Category Tabs (100% width, wrap on desktop, swipeable on phones) */}
+        <div className="w-full flex items-center gap-1.5 overflow-x-auto md:flex-wrap scrollbar-none pb-0.5 md:pb-0">
+          {CATEGORIES.map((cat) => {
+            const Icon = cat.icon;
+            const count = cat.id === 'all' ? totalCount : itemCounts[cat.id] || 0;
+            const isActive = filters.category === cat.id;
 
-              return (
-                <button
-                  key={cat.id}
-                  onClick={() =>
-                    setFilters((prev) => ({
-                      ...prev,
-                      category: cat.id,
-                      subFilter: 'all',
-                    }))
-                  }
-                  className={`font-display flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
+            return (
+              <button
+                key={cat.id}
+                onClick={() =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    category: cat.id,
+                    subFilter: 'all',
+                  }))
+                }
+                className={`font-display flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
+                  isActive
+                    ? 'wire-accent-btn border-transparent'
+                    : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                }`}
+              >
+                <Icon
+                  className={`w-3.5 h-3.5 ${
+                    isActive ? 'opacity-95' : 'text-[var(--text-muted)]'
+                  }`}
+                />
+                <span>{cat.label}</span>
+                <span
+                  className={`font-body font-semibold tabular-nums text-[10px] px-1.5 rounded ${
                     isActive
-                      ? 'wire-accent-btn border-transparent'
-                      : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                      ? 'bg-black/20 text-current'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
                   }`}
                 >
-                  <Icon
-                    className={`w-3.5 h-3.5 ${
-                      isActive ? 'opacity-95' : 'text-[var(--text-muted)]'
-                    }`}
-                  />
-                  <span>{cat.label}</span>
-                  <span
-                    className={`font-body font-semibold tabular-nums text-[10px] px-1.5 rounded ${
-                      isActive
-                        ? 'bg-black/20 text-current'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
-          {/* Time Window, Active Source Pill, Urgency & Reset */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Row 2: Time Window, Active Source Pill, Urgency, Reset & Desk Sub-Filters */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
             <div
-              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
+              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] max-w-full overflow-x-auto scrollbar-none"
               role="group"
               aria-label="Time window filter"
             >
@@ -174,7 +174,7 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                     key={opt.id}
                     onClick={() => setFilters((prev) => ({ ...prev, timeRange: opt.id }))}
                     title={opt.title}
-                    className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                       isActive
                         ? 'wire-accent-btn'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -189,10 +189,10 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
             {filters.source !== 'all' && (
               <button
                 onClick={() => setFilters((prev) => ({ ...prev, source: 'all' }))}
-                className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap"
+                className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap max-w-full"
                 title={`Clear source filter (${filters.source})`}
               >
-                <span className="truncate max-w-[150px]">Source: {filters.source}</span>
+                <span className="truncate max-w-[140px]">Source: {filters.source}</span>
                 <X className="w-3 h-3 shrink-0" />
               </button>
             )}
@@ -228,32 +228,31 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
               </button>
             )}
           </div>
-        </div>
 
-        {/* Sub-Filter Bar for India Markets & Global Business */}
-        {subFilters && (
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-1.5 border-t border-[var(--border-subtle)]">
-            <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] mr-1 shrink-0">
-              DESK FILTER:
-            </span>
-            {subFilters.map((sf) => {
-              const isActive = filters.subFilter === sf.id;
-              return (
-                <button
-                  key={sf.id}
-                  onClick={() => setFilters((prev) => ({ ...prev, subFilter: sf.id }))}
-                  className={`font-display px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
-                    isActive
-                      ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
-                  }`}
-                >
-                  {sf.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
+          {subFilters && (
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none max-w-full">
+              <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] mr-0.5 shrink-0">
+                DESK:
+              </span>
+              {subFilters.map((sf) => {
+                const isActive = filters.subFilter === sf.id;
+                return (
+                  <button
+                    key={sf.id}
+                    onClick={() => setFilters((prev) => ({ ...prev, subFilter: sf.id }))}
+                    className={`font-display px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap transition-colors border cursor-pointer shrink-0 ${
+                      isActive
+                        ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {sf.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

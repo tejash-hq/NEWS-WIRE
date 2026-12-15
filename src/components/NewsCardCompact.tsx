@@ -155,12 +155,12 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             </div>
 
             {/* Headline — Montserrat Bold */}
-            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight">
+            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight break-words">
               {sanitizeNewsText(item.title)}
             </h3>
 
             {/* Summary — Plus Jakarta Sans */}
-            <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+            <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-2 leading-relaxed break-words">
               {sanitizeNewsText(item.summary)}
             </p>
           </div>

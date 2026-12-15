@@ -1012,9 +1012,9 @@ export default function App() {
   const isSplitOpen = Boolean(selectedStory);
 
   return (
-    <div className="min-h-screen font-body flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] theme-surface">
+    <div className="min-h-screen w-full max-w-full font-body flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] theme-surface">
       {/* Unified Sticky Top Stack: 34px Market Ticker + Broadcast Header */}
-      <div className="sticky top-0 z-40">
+      <div className="sticky top-0 z-40 w-full max-w-full">
         <MarketTickerBar />
         <Header
           density={density}
@@ -1199,7 +1199,7 @@ export default function App() {
               Zero-Latency Real-Time Broadcast News Terminal
             </span>
           </div>
-          <div className="font-body font-medium text-[var(--text-muted)]">
+          <div className="hidden md:block font-body font-medium text-[var(--text-muted)]">
             Shortcuts: J/K Navigate · Enter Read · S Save · / Search · Esc Close
           </div>
         </div>
