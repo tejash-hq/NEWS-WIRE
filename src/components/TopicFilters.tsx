@@ -1,5 +1,7 @@
 import React from 'react';
-import { NewsCategory, RiverFilterState } from '../types';
+import { NewsCategory, RiverFilterState, DeskWorkspace, ViewDensity } from '../types';
+import { getTickerMeta } from '../lib/tickerIntelligence';
+import { WorkspacesBar } from './WorkspacesBar';
 import {
   Globe,
   Cpu,
@@ -15,6 +17,8 @@ import {
   Film,
   Clock,
   X,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
 
 interface TopicFiltersProps {
@@ -22,6 +26,15 @@ interface TopicFiltersProps {
   setFilters: React.Dispatch<React.SetStateAction<RiverFilterState>>;
   itemCounts: Record<string, number>;
   totalCount: number;
+  onPullGoogleNewsSearch?: (query: string) => void;
+  isPullingGoogleNews?: boolean;
+  onDeepPullSource?: (sourceName: string) => void;
+  isDeepPullingSource?: boolean;
+  workspaces?: DeskWorkspace[];
+  density?: ViewDensity;
+  onApplyWorkspace?: (workspace: DeskWorkspace) => void;
+  onSaveWorkspace?: (name: string) => void;
+  onDeleteWorkspace?: (id: string) => void;
 }
 
 const CATEGORIES: {
@@ -72,6 +85,8 @@ const TIME_WINDOW_OPTIONS: {
 
 const URGENCY_OPTIONS = [
   { id: 'all', label: 'All Urgency' },
+  { id: 'flash_or_surge', label: 'FLASH + SURGE' },
+  { id: 'surge', label: 'SURGE Only' },
   { id: 'flash', label: 'FLASH Only' },
   { id: 'developing', label: 'Developing' },
   { id: 'bulletin', label: 'Bulletin' },
@@ -83,7 +98,19 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
   setFilters,
   itemCounts,
   totalCount,
+  onPullGoogleNewsSearch,
+  isPullingGoogleNews = false,
+  onDeepPullSource,
+  isDeepPullingSource = false,
+  workspaces = [],
+  density = 'compact',
+  onApplyWorkspace,
+  onSaveWorkspace,
+  onDeleteWorkspace,
 }) => {
+  const tickerMeta = getTickerMeta(filters.tickerSymbol);
+  const clusterMode = filters.clusterMode || 'clustered';
+
   const isFiltered =
     filters.category !== 'all' ||
     filters.subFilter !== 'all' ||
@@ -91,7 +118,9 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
     filters.urgency !== 'all' ||
     filters.timeRange !== 'all_day' ||
     filters.searchQuery !== '' ||
-    Boolean(filters.watchlistOnly);
+    clusterMode !== 'clustered' ||
+    Boolean(filters.watchlistOnly) ||
+    Boolean(filters.tickerSymbol);
 
   const subFilters =
     filters.category === 'india_markets'
@@ -109,12 +138,26 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
       searchQuery: '',
       timeRange: 'all_day',
       watchlistOnly: false,
+      tickerSymbol: null,
+      clusterMode: 'clustered',
     });
   };
 
   return (
     <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-2.5 px-3 sm:px-4 theme-surface">
       <div className="max-w-[1600px] mx-auto flex flex-col gap-2">
+        {/* Saved Desk Workspaces Bar */}
+        {workspaces.length > 0 && onApplyWorkspace && onSaveWorkspace && onDeleteWorkspace && (
+          <WorkspacesBar
+            workspaces={workspaces}
+            filters={filters}
+            density={density}
+            onApplyWorkspace={onApplyWorkspace}
+            onSaveWorkspace={onSaveWorkspace}
+            onDeleteWorkspace={onDeleteWorkspace}
+          />
+        )}
+
         {/* Row 1: All 11 Category Tabs (100% width, wrap on desktop, swipeable on phones) */}
         <div className="w-full flex items-center gap-1.5 overflow-x-auto md:flex-wrap scrollbar-none pb-0.5 md:pb-0">
           {CATEGORIES.map((cat) => {
@@ -186,15 +229,100 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
               })}
             </div>
 
-            {filters.source !== 'all' && (
+            {/* CLUSTERED vs RAW WIRE 1-Click Mode Toggle */}
+            <div
+              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0"
+              role="group"
+              aria-label="Story bundling mode"
+              title={
+                filters.source !== 'all'
+                  ? 'Filtering by a single source automatically shows unbundled raw wire dispatches'
+                  : 'Switch between cross-outlet clustered stories and 100% raw unbundled wire dispatches'
+              }
+            >
               <button
-                onClick={() => setFilters((prev) => ({ ...prev, source: 'all' }))}
-                className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap max-w-full"
-                title={`Clear source filter (${filters.source})`}
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, clusterMode: 'clustered' }))}
+                className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                  clusterMode === 'clustered' && filters.source === 'all'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
               >
-                <span className="truncate max-w-[140px]">Source: {filters.source}</span>
-                <X className="w-3 h-3 shrink-0" />
+                CLUSTERED
               </button>
+              <button
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, clusterMode: 'raw' }))}
+                className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                  clusterMode === 'raw' || filters.source !== 'all'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                RAW WIRE
+              </button>
+            </div>
+
+            {filters.source !== 'all' && (
+              <div className="inline-flex items-center gap-1.5 flex-wrap max-w-full">
+                <button
+                  onClick={() => setFilters((prev) => ({ ...prev, source: 'all' }))}
+                  className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap max-w-full"
+                  title={`Clear source filter (${filters.source})`}
+                >
+                  <span className="truncate max-w-[140px]">Source: {filters.source}</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+                {onDeepPullSource && (
+                  <button
+                    type="button"
+                    onClick={() => onDeepPullSource(filters.source)}
+                    disabled={isDeepPullingSource}
+                    className="font-display inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider wire-accent-btn transition-colors cursor-pointer whitespace-nowrap disabled:opacity-65"
+                    title={`Pull 100+ deep archive dispatches directly from ${filters.source}`}
+                  >
+                    {isDeepPullingSource ? (
+                      <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+                    ) : (
+                      <Download className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>
+                      {isDeepPullingSource ? 'PULLING ARCHIVE...' : 'DEEP PULL MORE'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {tickerMeta && (
+              <div className="inline-flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setFilters((prev) => ({ ...prev, tickerSymbol: null }))}
+                  className="font-body inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap"
+                  title={`Clear ticker filter (${tickerMeta.label})`}
+                >
+                  <span>Ticker: {tickerMeta.label}</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+                {onPullGoogleNewsSearch && (
+                  <button
+                    type="button"
+                    onClick={() => onPullGoogleNewsSearch(tickerMeta.googleSearchQuery)}
+                    disabled={isPullingGoogleNews}
+                    className="font-display inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider wire-accent-btn transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    title={`Pull live Google News stories for ${tickerMeta.label}`}
+                  >
+                    <Globe className="w-3 h-3 shrink-0" />
+                    <span>
+                      {isPullingGoogleNews
+                        ? 'PULLING LIVE...'
+                        : `PULL LIVE G-NEWS FOR ${tickerMeta.label}`}
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
 
             <div className="flex items-center gap-1.5">

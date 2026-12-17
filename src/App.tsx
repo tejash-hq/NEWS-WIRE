@@ -6,8 +6,11 @@ import {
   SourceHealthEntry,
   ThemeId,
   ThemeMode,
+  DeskWorkspace,
+  CustomFeedDefinition,
 } from './types';
 import { MarketTickerBar } from './components/MarketTickerBar';
+import { BreakingSurgeRibbon } from './components/BreakingSurgeRibbon';
 import { Header } from './components/Header';
 import { RiverStatsBanner } from './components/RiverStatsBanner';
 import { TopicFilters } from './components/TopicFilters';
@@ -16,19 +19,31 @@ import { ArticleReaderModal } from './components/ArticleReaderModal';
 import { WireDigestModal } from './components/WireDigestModal';
 import { BookmarksModal } from './components/BookmarksModal';
 import { AudioPlayerGlobal } from './components/AudioPlayerGlobal';
-import { INITIAL_NEWS_RIVER } from './data/mockNewsRiver';
+import { INITIAL_NEWS_RIVER, isMockNewsItem } from './data/mockNewsRiver';
 import {
   processNewsRiver,
   matchesMarketSubFilter,
   getPublisherMeta,
   isEnglishOnlyItem,
 } from './lib/storyIntelligence';
+import { matchesTickerSymbol } from './lib/tickerIntelligence';
 import { speechController } from './lib/speechController';
 import {
   loadThemePrefs,
   applyThemeToDom,
   saveThemePrefs,
+  transitionThemeModeWithWipe,
 } from './lib/themeConfig';
+import {
+  PRESET_WORKSPACES,
+  loadCustomWorkspaces,
+  saveCustomWorkspaces,
+} from './lib/workspaces';
+import {
+  loadCustomFeeds,
+  saveCustomFeeds,
+  MAX_CUSTOM_FEEDS,
+} from './lib/customFeeds';
 
 const DEFAULT_WATCHLIST_KEYWORDS = ['RBI', 'Nifty', 'SEBI', 'Supreme Court', 'ISRO', 'Chennai'];
 const LAST_SEEN_STORAGE_KEY = 'live_wire_last_seen_ts';
@@ -36,8 +51,9 @@ const MUTED_SOURCES_STORAGE_KEY = 'live_wire_muted_sources';
 const SAVED_SNAPSHOTS_STORAGE_KEY = 'live_wire_saved_snapshots_v1';
 const LEGACY_BOOKMARKS_STORAGE_KEY = 'news_river_bookmarks';
 const RIVER_CACHE_STORAGE_KEY = 'live_wire_cached_river_v2';
-const MAX_CACHED_RIVER_ITEMS = 120;
-const MAX_CLIENT_RIVER_ITEMS = 1500;
+const VIEW_DENSITY_STORAGE_KEY = 'live_wire_view_density_v1';
+const MAX_CACHED_RIVER_ITEMS = 250;
+const MAX_CLIENT_RIVER_ITEMS = 6000;
 const MAX_SAVED_SNAPSHOTS = 200;
 const DELTA_POLL_INTERVAL_MS = 25000;
 
@@ -60,6 +76,7 @@ function loadCachedRiverItems(): NewsItem[] {
         (it): it is NewsItem =>
           Boolean(it) &&
           typeof it.id === 'string' &&
+          !isMockNewsItem(it.id) &&
           typeof it.title === 'string' &&
           typeof it.publishedAt === 'string' &&
           isEnglishOnlyItem(it)
@@ -74,7 +91,7 @@ function loadCachedRiverItems(): NewsItem[] {
 
 function persistRiverCache(items: NewsItem[]): void {
   if (typeof window === 'undefined') return;
-  const realItems = items.filter((it) => !it.id.startsWith('mock-'));
+  const realItems = items.filter((it) => !isMockNewsItem(it.id));
   if (realItems.length === 0) return;
   try {
     const compact = realItems.slice(0, MAX_CACHED_RIVER_ITEMS).map((it) => ({
@@ -135,11 +152,11 @@ function mergeRiverDispatches(
     return { merged: prev, addedCount: 0 };
   }
 
-  const hasIncomingReal = incoming.some((it) => it && it.id && !it.id.startsWith('mock-'));
+  const hasIncomingReal = incoming.some((it) => it && it.id && !isMockNewsItem(it.id));
   const byId = new Map<string, NewsItem>();
 
   for (const item of prev) {
-    if (hasIncomingReal && item.id.startsWith('mock-')) continue;
+    if (hasIncomingReal && isMockNewsItem(item.id)) continue;
     byId.set(item.id, item);
   }
 
@@ -178,13 +195,60 @@ export default function App() {
     setThemeId(nextTheme);
   }, []);
 
-  const handleToggleThemeMode = useCallback(() => {
-    setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+  const handleToggleThemeMode = useCallback(
+    (e?: React.MouseEvent<HTMLButtonElement>) => {
+      const nextMode: ThemeMode = themeMode === 'dark' ? 'light' : 'dark';
+      transitionThemeModeWithWipe(
+        themeId,
+        nextMode,
+        () => {
+          setThemeMode(nextMode);
+        },
+        e
+      );
+    },
+    [themeId, themeMode]
+  );
 
   // 0ms Instant First Paint from localStorage snapshot (fallback to INITIAL_NEWS_RIVER)
   const [items, setItems] = useState<NewsItem[]>(loadCachedRiverItems);
-  const [density, setDensity] = useState<ViewDensity>('compact');
+  const [density, setDensity] = useState<ViewDensity>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_DENSITY_STORAGE_KEY);
+      if (
+        saved === 'compact' ||
+        saved === 'rich' ||
+        saved === 'headline_wire' ||
+        saved === 'terminal_wall'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'compact';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_DENSITY_STORAGE_KEY, density);
+    } catch {
+      // ignore storage errors
+    }
+  }, [density]);
+
+  // Saved Desk Workspaces (Presets + Custom persisted in localStorage)
+  const [customWorkspaces, setCustomWorkspaces] =
+    useState<DeskWorkspace[]>(loadCustomWorkspaces);
+
+  useEffect(() => {
+    saveCustomWorkspaces(customWorkspaces);
+  }, [customWorkspaces]);
+
+  const allWorkspaces = useMemo(
+    () => [...PRESET_WORKSPACES, ...customWorkspaces],
+    [customWorkspaces]
+  );
 
   // Filter state
   const [filters, setFilters] = useState<RiverFilterState>({
@@ -195,7 +259,57 @@ export default function App() {
     searchQuery: '',
     timeRange: 'all_day',
     watchlistOnly: false,
+    tickerSymbol: null,
+    clusterMode: 'clustered',
   });
+
+  const handleApplyWorkspace = useCallback((ws: DeskWorkspace) => {
+    setFilters((prev) => ({
+      ...prev,
+      category: ws.filters.category,
+      subFilter: ws.filters.subFilter || 'all',
+      urgency: ws.filters.urgency || 'all',
+      timeRange: ws.filters.timeRange || 'all_day',
+      watchlistOnly: Boolean(ws.filters.watchlistOnly),
+      tickerSymbol: ws.filters.tickerSymbol ?? null,
+      source: ws.filters.source || 'all',
+      clusterMode: ws.filters.clusterMode || 'clustered',
+    }));
+    if (ws.density) {
+      setDensity(ws.density);
+    } else if (ws.id === 'preset-all-wire') {
+      setDensity((prev) => (prev === 'terminal_wall' ? 'compact' : prev));
+    }
+  }, []);
+
+  const handleSaveWorkspace = useCallback(
+    (name: string) => {
+      const cleanName = name.trim().slice(0, 24);
+      if (!cleanName) return;
+      const newWorkspace: DeskWorkspace = {
+        id: `custom-${Date.now().toString(36)}`,
+        name: cleanName.toUpperCase(),
+        isPreset: false,
+        filters: {
+          category: filters.category,
+          subFilter: filters.subFilter,
+          urgency: filters.urgency,
+          timeRange: filters.timeRange,
+          watchlistOnly: Boolean(filters.watchlistOnly),
+          tickerSymbol: filters.tickerSymbol || null,
+          source: filters.source,
+          clusterMode: filters.clusterMode || 'clustered',
+        },
+        density,
+      };
+      setCustomWorkspaces((prev) => [...prev, newWorkspace].slice(0, 20));
+    },
+    [filters, density]
+  );
+
+  const handleDeleteWorkspace = useCallback((id: string) => {
+    setCustomWorkspaces((prev) => prev.filter((w) => w.id !== id));
+  }, []);
 
   // Slide-over split reader & modal states
   const [selectedStoryId, setSelectedStoryId] = useState<string | null>(null);
@@ -204,9 +318,16 @@ export default function App() {
   const [isBookmarksOpen, setIsBookmarksOpen] = useState<boolean>(false);
   const [isSourceStatusOpen, setIsSourceStatusOpen] = useState<boolean>(false);
 
-  // Source Health & Sync Status
+  // Source Health, Custom Wires & Sync Status
   const [sourceHealth, setSourceHealth] = useState<SourceHealthEntry[]>([]);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
+  const [customFeeds, setCustomFeeds] = useState<CustomFeedDefinition[]>(loadCustomFeeds);
+  const customFeedsRef = useRef<CustomFeedDefinition[]>(customFeeds);
+
+  useEffect(() => {
+    customFeedsRef.current = customFeeds;
+    saveCustomFeeds(customFeeds);
+  }, [customFeeds]);
 
   // Per-publisher muted sources persisted in localStorage
   const [mutedSources, setMutedSources] = useState<string[]>(() => {
@@ -249,8 +370,11 @@ export default function App() {
   });
   const [isSyncingGoogleNews, setIsSyncingGoogleNews] = useState<boolean>(false);
   const [isPullingGoogleNews, setIsPullingGoogleNews] = useState<boolean>(false);
+  const [deepPullingSource, setDeepPullingSource] = useState<string | null>(null);
   const [googleNewsNotice, setGoogleNewsNotice] = useState<string | null>(null);
   const [newWireAlertCount, setNewWireAlertCount] = useState<number>(0);
+  const autoDeepPulledRef = useRef<Set<string>>(new Set());
+  const rawRiverRef = useRef<NewsItem[]>([]);
 
   // Custom Keyword Watchlist
   const [watchlistKeywords, setWatchlistKeywords] = useState<string[]>(() => {
@@ -284,7 +408,7 @@ export default function App() {
   useEffect(() => {
     let maxTs = 0;
     for (const it of items) {
-      if (it.id.startsWith('mock-')) continue;
+      if (isMockNewsItem(it.id)) continue;
       const ts = new Date(it.publishedAt).getTime();
       if (!Number.isNaN(ts) && ts > maxTs) maxTs = ts;
     }
@@ -417,12 +541,89 @@ export default function App() {
     setMutedSources([]);
   }, []);
 
-  const handleFilterSource = useCallback((sourceName: string) => {
-    const clean = sourceName.trim();
-    if (!clean) return;
+  // Deep per-publisher archive pull (direct RSS sub-feeds + 24h & 3h Google News site backfill)
+  const handleDeepPullSource = useCallback(
+    async (sourceName: string, domain?: string, silent = false) => {
+      const clean = sourceName.trim();
+      if (!clean) return;
+      setDeepPullingSource(clean);
+      if (!silent) {
+        setGoogleNewsNotice(null);
+      }
+      try {
+        const res = await fetch('/api/news/source-deep-pull', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourceName: clean, domain }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success && Array.isArray(data.items)) {
+          setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+          if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
+            setSourceHealth(data.sourceHealth);
+          }
+          if (data.lastSyncTime) {
+            setLastSyncTime(data.lastSyncTime);
+          }
+          if (!silent) {
+            setGoogleNewsNotice(
+              data.addedCount > 0
+                ? `Deep pulled ${data.addedCount} new archive dispatch${
+                    data.addedCount === 1 ? '' : 'es'
+                  } from ${clean} (${data.totalForSource || data.items.length} total available).`
+                : `Synced ${clean} archive — ${
+                    data.totalForSource || data.items.length
+                  } dispatches available in wire stream.`
+            );
+            setTimeout(() => setGoogleNewsNotice(null), 5000);
+          }
+        } else if (!silent) {
+          setGoogleNewsNotice(data?.error || `Could not deep pull dispatches for ${clean}.`);
+          setTimeout(() => setGoogleNewsNotice(null), 4000);
+        }
+      } catch {
+        if (!silent) {
+          setGoogleNewsNotice(`Network error while deep pulling dispatches from ${clean}.`);
+          setTimeout(() => setGoogleNewsNotice(null), 4000);
+        }
+      } finally {
+        setDeepPullingSource((prev) => (prev === clean ? null : prev));
+      }
+    },
+    []
+  );
+
+  const handleFilterSource = useCallback(
+    (sourceName: string) => {
+      const clean = sourceName.trim();
+      if (!clean) return;
+      const cleanLower = clean.toLowerCase();
+      const targetCanonical = getPublisherMeta(clean).canonicalKey;
+      const isClearing = filters.source.toLowerCase() === cleanLower;
+
+      setFilters((prev) => ({
+        ...prev,
+        source: prev.source.toLowerCase() === cleanLower ? 'all' : clean,
+      }));
+
+      if (!isClearing && !autoDeepPulledRef.current.has(targetCanonical)) {
+        const currentCount = rawRiverRef.current.filter((it) => {
+          const lower = it.source.trim().toLowerCase();
+          return lower === cleanLower || getPublisherMeta(it.source).canonicalKey === targetCanonical;
+        }).length;
+        if (currentCount < 35) {
+          autoDeepPulledRef.current.add(targetCanonical);
+          void handleDeepPullSource(clean, undefined, true);
+        }
+      }
+    },
+    [filters.source, handleDeepPullSource]
+  );
+
+  const handleToggleTickerSymbol = useCallback((symbol: string) => {
     setFilters((prev) => ({
       ...prev,
-      source: prev.source.toLowerCase() === clean.toLowerCase() ? 'all' : clean,
+      tickerSymbol: prev.tickerSymbol === symbol ? null : symbol,
     }));
   }, []);
 
@@ -481,6 +682,34 @@ export default function App() {
     []
   );
 
+  // Sync custom wires with backend
+  const syncCustomFeedsWithServer = useCallback(
+    async (feedsToSync: CustomFeedDefinition[], force = false) => {
+      try {
+        const res = await fetch('/api/news/custom-feeds/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feeds: feedsToSync, force }),
+        });
+        const data = await res.json().catch(() => null);
+        if (data?.success) {
+          if (Array.isArray(data.sourceHealth)) {
+            setSourceHealth(data.sourceHealth);
+          }
+          if (data.lastSyncTime) {
+            setLastSyncTime(data.lastSyncTime);
+          }
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+          }
+        }
+      } catch {
+        // silent retry on next sync
+      }
+    },
+    []
+  );
+
   // Manual / scheduled wire sync
   const handleSyncGoogleNews = useCallback(async () => {
     setIsSyncingGoogleNews(true);
@@ -493,13 +722,107 @@ export default function App() {
       if (syncData?.lastSyncTime) {
         setLastSyncTime(syncData.lastSyncTime);
       }
+      if (customFeedsRef.current.some((f) => f.enabled)) {
+        await syncCustomFeedsWithServer(customFeedsRef.current, true);
+      }
       await fetchRiverSnapshot(false, false);
     } catch {
       // silent
     } finally {
       setIsSyncingGoogleNews(false);
     }
-  }, [fetchRiverSnapshot]);
+  }, [fetchRiverSnapshot, syncCustomFeedsWithServer]);
+
+  const handleValidateAndAddCustomFeed = useCallback(
+    async (
+      draft: Omit<CustomFeedDefinition, 'id' | 'createdAt'>
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (customFeedsRef.current.length >= MAX_CUSTOM_FEEDS) {
+        return {
+          ok: false,
+          message: `Maximum of ${MAX_CUSTOM_FEEDS} custom wires reached. Delete one to add another.`,
+        };
+      }
+
+      const candidate: CustomFeedDefinition = {
+        ...draft,
+        id: `cw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+      };
+
+      try {
+        const res = await fetch('/api/news/custom-feeds/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feed: candidate }),
+        });
+        const data = await res.json().catch(() => null);
+
+        if (!res.ok || !data?.success) {
+          return {
+            ok: false,
+            message: data?.error || 'Could not validate RSS or topic wire.',
+          };
+        }
+
+        const verifiedFeed: CustomFeedDefinition = data.feed || candidate;
+        setCustomFeeds((prev) => [verifiedFeed, ...prev.filter((f) => f.id !== verifiedFeed.id)]);
+
+        if (Array.isArray(data.sourceHealth)) {
+          setSourceHealth(data.sourceHealth);
+        }
+        if (data.lastSyncTime) {
+          setLastSyncTime(data.lastSyncTime);
+        }
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+        }
+
+        const sample = data.sampleTitle ? ` Sample: "${String(data.sampleTitle).slice(0, 75)}"` : '';
+        return {
+          ok: true,
+          message: `Verified · ${data.itemCount || 0} live items from ${
+            data.resolvedSourceName || verifiedFeed.name
+          }.${sample}`,
+        };
+      } catch {
+        return {
+          ok: false,
+          message: 'Network error while verifying custom wire.',
+        };
+      }
+    },
+    []
+  );
+
+  const handleToggleCustomFeed = useCallback(
+    async (id: string) => {
+      const updated = customFeedsRef.current.map((f) =>
+        f.id === id ? { ...f, enabled: !f.enabled } : f
+      );
+      setCustomFeeds(updated);
+      const toggled = updated.find((f) => f.id === id);
+      if (toggled && !toggled.enabled) {
+        setSourceHealth((prev) => prev.filter((s) => s.id !== `custom-${id}`));
+      }
+      await syncCustomFeedsWithServer(updated, Boolean(toggled?.enabled));
+    },
+    [syncCustomFeedsWithServer]
+  );
+
+  const handleDeleteCustomFeed = useCallback(
+    async (id: string) => {
+      const updated = customFeedsRef.current.filter((f) => f.id !== id);
+      setCustomFeeds(updated);
+      setSourceHealth((prev) => prev.filter((s) => s.id !== `custom-${id}`));
+      await syncCustomFeedsWithServer(updated, false);
+    },
+    [syncCustomFeedsWithServer]
+  );
+
+  const handleSyncCustomFeedsNow = useCallback(async () => {
+    await syncCustomFeedsWithServer(customFeedsRef.current, true);
+  }, [syncCustomFeedsWithServer]);
 
   // Pull Live from Google News RSS search trigger
   const handlePullGoogleNewsSearch = useCallback(
@@ -650,21 +973,44 @@ export default function App() {
 
   // Initial startup fetch (fast SWR snapshot first; backend triggers sweep automatically if stale)
   useEffect(() => {
-    fetchRiverSnapshot(false, false);
-  }, [fetchRiverSnapshot]);
+    fetchRiverSnapshot(false, false).then(() => {
+      if (customFeedsRef.current.some((f) => f.enabled)) {
+        void syncCustomFeedsWithServer(customFeedsRef.current, false);
+      }
+    });
+  }, [fetchRiverSnapshot, syncCustomFeedsWithServer]);
 
-  // 1. Chronological Intelligence Pipeline
-  const clusteredRiver = useMemo(() => {
-    return processNewsRiver(items, watchlistKeywords, mutedSources);
+  // 1. Chronological Intelligence Pipelines (Both Clustered & 100% Unbundled Raw Wire)
+  const rawProcessedRiver = useMemo(() => {
+    return processNewsRiver(items, watchlistKeywords, mutedSources, { skipClustering: true });
   }, [items, watchlistKeywords, mutedSources]);
 
+  const clusteredRiver = useMemo(() => {
+    if (filters.clusterMode === 'raw') {
+      return rawProcessedRiver;
+    }
+    return processNewsRiver(items, watchlistKeywords, mutedSources);
+  }, [items, watchlistKeywords, mutedSources, filters.clusterMode, rawProcessedRiver]);
+
   // 2. O(N) Bookmark Overlay
+  const rawRiverWithBookmarks = useMemo(() => {
+    return rawProcessedRiver.map((item) => ({
+      ...item,
+      bookmarked: Boolean(savedSnapshots[item.id]),
+    }));
+  }, [rawProcessedRiver, savedSnapshots]);
+
+  rawRiverRef.current = rawRiverWithBookmarks;
+
   const processedRiver = useMemo(() => {
+    if (filters.clusterMode === 'raw') {
+      return rawRiverWithBookmarks;
+    }
     return clusteredRiver.map((item) => ({
       ...item,
       bookmarked: Boolean(savedSnapshots[item.id]),
     }));
-  }, [clusteredRiver, savedSnapshots]);
+  }, [clusteredRiver, savedSnapshots, filters.clusterMode, rawRiverWithBookmarks]);
 
   // Toggle snapshot bookmark
   const handleToggleBookmark = useCallback(
@@ -786,7 +1132,12 @@ export default function App() {
   };
 
   // 3. Apply UI Filters (Strict chronological publish-time descending order preserved)
+  // Automatically promote & unbundle raw per-publisher articles whenever filters.source !== 'all' or clusterMode === 'raw'
   const filteredItems = useMemo(() => {
+    const activeRiver =
+      filters.source !== 'all' || filters.clusterMode === 'raw'
+        ? rawRiverWithBookmarks
+        : processedRiver;
     const nowMs = Date.now();
     const todayISTKey = filters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
     const sourceFilterLower =
@@ -800,7 +1151,7 @@ export default function App() {
       .split(/\s+/)
       .filter(Boolean);
 
-    return processedRiver.filter((item) => {
+    return activeRiver.filter((item) => {
       if (filters.category !== 'all' && item.category !== filters.category) {
         return false;
       }
@@ -811,7 +1162,18 @@ export default function App() {
       ) {
         return false;
       }
-      if (filters.urgency !== 'all' && item.urgency !== filters.urgency) {
+      if (filters.urgency === 'flash_or_surge') {
+        if (item.urgency !== 'flash' && !item.isSurge) {
+          return false;
+        }
+      } else if (filters.urgency === 'surge') {
+        if (!item.isSurge) {
+          return false;
+        }
+      } else if (filters.urgency !== 'all' && item.urgency !== filters.urgency) {
+        return false;
+      }
+      if (filters.tickerSymbol && !matchesTickerSymbol(item, filters.tickerSymbol)) {
         return false;
       }
       if (
@@ -867,16 +1229,94 @@ export default function App() {
       }
       return true;
     });
-  }, [processedRiver, filters]);
+  }, [processedRiver, rawRiverWithBookmarks, filters]);
+
+  // Terminal Wall items respect all global filters (search, timeRange, ticker, urgency, watchlist, source)
+  // while letting the 3 independent columns classify desks by category.
+  const wallItems = useMemo(() => {
+    if (density !== 'terminal_wall') return filteredItems;
+    const activeRiver =
+      filters.source !== 'all' || filters.clusterMode === 'raw'
+        ? rawRiverWithBookmarks
+        : processedRiver;
+    const nowMs = Date.now();
+    const todayISTKey = filters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
+    const sourceFilterLower =
+      filters.source !== 'all' ? filters.source.trim().toLowerCase() : '';
+    const sourceFilterCanonical = sourceFilterLower
+      ? getPublisherMeta(filters.source).canonicalKey
+      : '';
+    const searchTokens = filters.searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    return activeRiver.filter((item) => {
+      if (filters.urgency === 'flash_or_surge') {
+        if (item.urgency !== 'flash' && !item.isSurge) return false;
+      } else if (filters.urgency === 'surge') {
+        if (!item.isSurge) return false;
+      } else if (filters.urgency !== 'all' && item.urgency !== filters.urgency) {
+        return false;
+      }
+      if (filters.tickerSymbol && !matchesTickerSymbol(item, filters.tickerSymbol)) {
+        return false;
+      }
+      if (
+        filters.watchlistOnly &&
+        (!item.matchedWatchlist || item.matchedWatchlist.length === 0)
+      ) {
+        return false;
+      }
+      if (filters.timeRange !== 'all_day') {
+        const pubMs = new Date(item.publishedAt).getTime();
+        if (Number.isNaN(pubMs)) return false;
+        if (filters.timeRange === 'last_hour' && nowMs - pubMs > 60 * 60 * 1000) return false;
+        if (filters.timeRange === 'past_3_hours' && nowMs - pubMs > 3 * 60 * 60 * 1000)
+          return false;
+        if (filters.timeRange === 'morning' && getISTDateKey(new Date(pubMs)) !== todayISTKey)
+          return false;
+      }
+      if (sourceFilterLower) {
+        const matchesSourceName = (name: string) => {
+          const lower = name.trim().toLowerCase();
+          if (lower === sourceFilterLower) return true;
+          return getPublisherMeta(name).canonicalKey === sourceFilterCanonical;
+        };
+        const matchesPrimary = matchesSourceName(item.source);
+        const matchesCluster = (item.clusteredSources || []).some((c) =>
+          matchesSourceName(c.source)
+        );
+        if (!matchesPrimary && !matchesCluster) return false;
+      }
+      if (searchTokens.length > 0) {
+        const searchableText = [
+          item.title,
+          item.summary,
+          item.source,
+          ...(item.tags || []),
+          ...(item.clusteredSources || []).flatMap((c) => [c.source, c.title]),
+        ]
+          .join(' ')
+          .toLowerCase();
+        for (const token of searchTokens) {
+          if (!searchableText.includes(token)) return false;
+        }
+      }
+      return true;
+    });
+  }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, filters]);
 
   const selectedStory = useMemo(() => {
     if (!selectedStoryId) return null;
     return (
       processedRiver.find((i) => i.id === selectedStoryId) ||
+      rawRiverWithBookmarks.find((i) => i.id === selectedStoryId) ||
       savedSnapshots[selectedStoryId] ||
       null
     );
-  }, [processedRiver, savedSnapshots, selectedStoryId]);
+  }, [processedRiver, rawRiverWithBookmarks, savedSnapshots, selectedStoryId]);
 
   useEffect(() => {
     if (focusedIndex >= filteredItems.length) {
@@ -924,6 +1364,15 @@ export default function App() {
       }
 
       if (isDigestOpen || isBookmarksOpen) return;
+
+      if (key >= '1' && key <= '6') {
+        const ws = allWorkspaces[Number(key) - 1];
+        if (ws) {
+          e.preventDefault();
+          handleApplyWorkspace(ws);
+        }
+        return;
+      }
 
       if (key === 'j' || key === 'J') {
         e.preventDefault();
@@ -986,6 +1435,8 @@ export default function App() {
     isBookmarksOpen,
     isSourceStatusOpen,
     handleToggleBookmark,
+    allWorkspaces,
+    handleApplyWorkspace,
   ]);
 
   const itemCounts = useMemo(() => {
@@ -1014,8 +1465,11 @@ export default function App() {
   return (
     <div className="min-h-screen w-full max-w-full font-body flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] theme-surface">
       {/* Unified Sticky Top Stack: 34px Market Ticker + Broadcast Header */}
-      <div className="sticky top-0 z-40 w-full max-w-full">
-        <MarketTickerBar />
+      <div className="sticky top-0 z-40 w-full max-w-full bg-[var(--bg-canvas)] pwa-safe-top">
+        <MarketTickerBar
+          activeTickerSymbol={filters.tickerSymbol}
+          onToggleTickerSymbol={handleToggleTickerSymbol}
+        />
         <Header
           density={density}
           setDensity={setDensity}
@@ -1052,8 +1506,25 @@ export default function App() {
           themeMode={themeMode}
           onSelectTheme={handleSelectTheme}
           onToggleThemeMode={handleToggleThemeMode}
+          customFeeds={customFeeds}
+          onValidateAndAddCustomFeed={handleValidateAndAddCustomFeed}
+          onToggleCustomFeed={handleToggleCustomFeed}
+          onDeleteCustomFeed={handleDeleteCustomFeed}
+          onSyncCustomFeedsNow={handleSyncCustomFeedsNow}
+          onDeepPullSource={(sourceName, domain) => void handleDeepPullSource(sourceName, domain)}
+          deepPullingSource={deepPullingSource}
         />
       </div>
+
+      {/* Live Breaking & Surge Ribbon */}
+      <BreakingSurgeRibbon
+        items={processedRiver}
+        onOpenStory={(story) => {
+          const idx = filteredItems.findIndex((i) => i.id === story.id);
+          if (idx >= 0) setFocusedIndex(idx);
+          setSelectedStoryId(story.id);
+        }}
+      />
 
       {/* 4 Architectural Executive KPI Tiles */}
       <RiverStatsBanner
@@ -1082,6 +1553,17 @@ export default function App() {
         setFilters={setFilters}
         itemCounts={itemCounts}
         totalCount={processedRiver.length}
+        onPullGoogleNewsSearch={handlePullGoogleNewsSearch}
+        isPullingGoogleNews={isPullingGoogleNews}
+        onDeepPullSource={(sourceName) => void handleDeepPullSource(sourceName)}
+        isDeepPullingSource={
+          filters.source !== 'all' && deepPullingSource === filters.source
+        }
+        workspaces={allWorkspaces}
+        density={density}
+        onApplyWorkspace={handleApplyWorkspace}
+        onSaveWorkspace={handleSaveWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
       />
 
       {/* Google News Search Feedback Strip */}
@@ -1096,6 +1578,7 @@ export default function App() {
         <main className="max-w-[1600px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
           <NewsRiverList
             items={filteredItems}
+            wallItems={wallItems}
             density={density}
             focusedIndex={focusedIndex}
             selectedStoryId={selectedStoryId}
@@ -1118,6 +1601,8 @@ export default function App() {
                 searchQuery: '',
                 timeRange: 'all_day',
                 watchlistOnly: false,
+                tickerSymbol: null,
+                clusterMode: 'clustered',
               })
             }
             newWireAlertCount={newWireAlertCount}
@@ -1130,6 +1615,8 @@ export default function App() {
             searchQuery={filters.searchQuery}
             onPullGoogleNewsSearch={handlePullGoogleNewsSearch}
             isPullingGoogleNews={isPullingGoogleNews}
+            activeTickerSymbol={filters.tickerSymbol}
+            activeClusterMode={filters.clusterMode}
           />
         </main>
       </div>
@@ -1185,7 +1672,7 @@ export default function App() {
 
       {/* Broadcast Footer */}
       <footer
-        className={`mt-auto border-t border-[var(--border-subtle)] py-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
+        className={`mt-auto border-t border-[var(--border-subtle)] py-5 px-4 pwa-safe-bottom text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
           isSplitOpen ? 'lg:pr-[40%]' : ''
         }`}
       >
@@ -1200,7 +1687,7 @@ export default function App() {
             </span>
           </div>
           <div className="hidden md:block font-body font-medium text-[var(--text-muted)]">
-            Shortcuts: J/K Navigate · Enter Read · S Save · / Search · Esc Close
+            Shortcuts: J/K Navigate · Enter Read · S Save · 1-6 Desks · E Extract · / Search · Esc Close
           </div>
         </div>
       </footer>

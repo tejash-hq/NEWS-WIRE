@@ -8,6 +8,7 @@ import {
   Volume2,
   Clock,
   Layers,
+  Zap,
 } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText } from '../lib/stringUtils';
@@ -53,6 +54,11 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
     const watchlistMatches = item.matchedWatchlist || [];
     const hasWatchlistMatch = watchlistMatches.length > 0;
     const isFlash = item.urgency === 'flash';
+    const isSurge = Boolean(item.isSurge);
+    const wireCount = item.velocityWiresCount || clusterCount + 1;
+    const surgeMins = item.surgeWindowMinutes || 1;
+    const signalTags = item.signalTags || [];
+    const extractedFigures = item.extractedFigures || [];
     const isSourceFiltered =
       activeSourceFilter !== 'all' &&
       activeSourceFilter.toLowerCase() === item.source.toLowerCase();
@@ -63,6 +69,8 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
       ? 'border-l-[3px] border-l-[var(--accent-primary)]'
       : isFlash || hasWatchlistMatch
       ? 'border-l-[3px] border-l-[var(--accent-urgent)]'
+      : isSurge
+      ? 'border-l-[3px] border-l-[var(--accent-warning)]'
       : '';
 
     return (
@@ -91,8 +99,8 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
 
-            {/* Top Left Timestamp & FLASH */}
-            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+            {/* Top Left Timestamp, FLASH & SURGE */}
+            <div className="absolute top-2.5 left-2.5 right-20 flex flex-wrap items-center gap-1.5">
               <span className="font-body font-semibold tabular-nums text-[11px] text-white bg-black/75 px-2 py-0.5 rounded border border-white/15">
                 {istTime}
               </span>
@@ -100,6 +108,12 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
                 <span className="font-display inline-flex items-center gap-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-black/80 text-[#FB7185] px-2 py-0.5 rounded border border-[#F43F5E]/70">
                   <Flame className="w-2.5 h-2.5" />
                   FLASH
+                </span>
+              )}
+              {isSurge && (
+                <span className="font-display inline-flex items-center gap-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-black/80 text-[#FBBF24] px-2 py-0.5 rounded border border-[#F59E0B]/70">
+                  <Zap className="w-2.5 h-2.5" />
+                  SURGE · {wireCount}W/{surgeMins}m
                 </span>
               )}
             </div>
@@ -180,6 +194,25 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
               </span>
             </div>
 
+            {(!imageUrl && isSurge) || signalTags.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!imageUrl && isSurge && (
+                  <span className="font-display inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider text-[var(--accent-warning)] bg-[var(--accent-warning-soft)] border border-[var(--accent-warning-border)]">
+                    <Zap className="w-2.5 h-2.5" />
+                    SURGE · {wireCount}W/{surgeMins}m
+                  </span>
+                )}
+                {signalTags.slice(0, 2).map((sig) => (
+                  <span
+                    key={sig}
+                    className="font-display inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+                  >
+                    {sig}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
             {hasWatchlistMatch && (
               <div className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-urgent)]">
                 WATCHLIST: {watchlistMatches.slice(0, 2).join(', ')}
@@ -195,6 +228,19 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-3 leading-relaxed break-words">
               {sanitizeNewsText(item.summary)}
             </p>
+
+            {extractedFigures.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {extractedFigures.slice(0, 3).map((fig) => (
+                  <span
+                    key={fig}
+                    className="font-body text-[11px] font-bold tabular-nums px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-primary)] border border-[var(--border-subtle)]"
+                  >
+                    {fig}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Footer */}

@@ -9,9 +9,12 @@ export interface FeedConfig {
   subCategory?: string;
   defaultSource: string;
   isGoogleNews?: boolean;
+  timeoutMs?: number;
+  tier?: 'fast' | 'general';
+  isCustom?: boolean;
 }
 
-// Verified 89+ English Indian, Regulatory, Regional, Global Business, World, Tech, Science & Google News RSS Wires
+// Verified 116+ English Indian, Regulatory, Regional, Global Business, World, Tech, Science & Google News RSS Wires
 export const FREE_RSS_FEEDS: FeedConfig[] = [
   // --- INDIA MARKETS & REGULATORY ---
   {
@@ -21,6 +24,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'Moneycontrol',
+    tier: 'fast',
   },
   {
     id: 'mc-buzzing',
@@ -29,6 +33,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'stocks',
     defaultSource: 'Moneycontrol',
+    tier: 'fast',
   },
   {
     id: 'mc-economy',
@@ -37,6 +42,43 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'economy',
     defaultSource: 'Moneycontrol',
+    tier: 'fast',
+  },
+  {
+    id: 'mc-business',
+    url: 'https://www.moneycontrol.com/rss/business.xml',
+    domain: 'moneycontrol.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'Moneycontrol',
+    tier: 'fast',
+  },
+  {
+    id: 'mc-marketreports',
+    url: 'https://www.moneycontrol.com/rss/marketreports.xml',
+    domain: 'moneycontrol.com',
+    category: 'india_markets',
+    subCategory: 'markets',
+    defaultSource: 'Moneycontrol Markets',
+    tier: 'fast',
+  },
+  {
+    id: 'mc-results',
+    url: 'https://www.moneycontrol.com/rss/results.xml',
+    domain: 'moneycontrol.com',
+    category: 'india_markets',
+    subCategory: 'stocks',
+    defaultSource: 'Moneycontrol Results',
+    tier: 'fast',
+  },
+  {
+    id: 'mc-ipo',
+    url: 'https://www.moneycontrol.com/rss/iponews.xml',
+    domain: 'moneycontrol.com',
+    category: 'india_markets',
+    subCategory: 'stocks',
+    defaultSource: 'Moneycontrol IPO',
+    tier: 'fast',
   },
   {
     id: 'ndtv-profit',
@@ -45,6 +87,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'NDTV Profit',
+    tier: 'fast',
   },
   {
     id: 'livemint-markets',
@@ -53,6 +96,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'LiveMint',
+    tier: 'fast',
   },
   {
     id: 'livemint-companies',
@@ -61,6 +105,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'companies',
     defaultSource: 'LiveMint',
+    tier: 'fast',
   },
   {
     id: 'livemint-money',
@@ -69,6 +114,16 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'economy',
     defaultSource: 'LiveMint',
+    tier: 'fast',
+  },
+  {
+    id: 'livemint-industry',
+    url: 'https://www.livemint.com/rss/industry',
+    domain: 'livemint.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'LiveMint Industry',
+    tier: 'fast',
   },
   {
     id: 'cnbctv18-market',
@@ -77,6 +132,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'CNBC-TV18',
+    tier: 'fast',
   },
   {
     id: 'cnbctv18-economy',
@@ -85,6 +141,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'economy',
     defaultSource: 'CNBC-TV18',
+    tier: 'fast',
   },
   {
     id: 'et-markets-top',
@@ -93,6 +150,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'Economic Times',
+    tier: 'fast',
   },
   {
     id: 'et-stocks',
@@ -101,6 +159,25 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'stocks',
     defaultSource: 'ET Markets',
+    tier: 'fast',
+  },
+  {
+    id: 'et-economy',
+    url: 'https://economictimes.indiatimes.com/news/economy/rssfeeds/1373380680.cms',
+    domain: 'economictimes.indiatimes.com',
+    category: 'india_markets',
+    subCategory: 'economy',
+    defaultSource: 'ET Economy',
+    tier: 'fast',
+  },
+  {
+    id: 'et-companies',
+    url: 'https://economictimes.indiatimes.com/news/company/rssfeeds/2143429.cms',
+    domain: 'economictimes.indiatimes.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'ET Corporate',
+    tier: 'fast',
   },
   {
     id: 'bs-markets',
@@ -109,6 +186,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'Business Standard',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'bs-economy',
@@ -117,6 +196,28 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'economy',
     defaultSource: 'Business Standard',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'bs-companies',
+    url: 'https://www.business-standard.com/rss/companies-101.rss',
+    domain: 'business-standard.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'Business Standard',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'bs-finance',
+    url: 'https://www.business-standard.com/rss/finance-103.rss',
+    domain: 'business-standard.com',
+    category: 'india_markets',
+    subCategory: 'markets',
+    defaultSource: 'BS Finance',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'hindu-bl',
@@ -125,6 +226,38 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'companies',
     defaultSource: 'The Hindu BusinessLine',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'hindu-business',
+    url: 'https://www.thehindu.com/business/feeder/default.rss',
+    domain: 'thehindu.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'The Hindu Business',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'hindu-economy',
+    url: 'https://www.thehindu.com/business/Economy/feeder/default.rss',
+    domain: 'thehindu.com',
+    category: 'india_markets',
+    subCategory: 'economy',
+    defaultSource: 'The Hindu Economy',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'hindu-markets',
+    url: 'https://www.thehindu.com/business/markets/feeder/default.rss',
+    domain: 'thehindu.com',
+    category: 'india_markets',
+    subCategory: 'markets',
+    defaultSource: 'The Hindu Markets',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'sebi-official',
@@ -133,6 +266,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'regulatory',
     defaultSource: 'SEBI Official',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'fe-markets',
@@ -141,6 +276,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'Financial Express',
+    tier: 'fast',
   },
   {
     id: 'fe-economy',
@@ -149,33 +285,65 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india_markets',
     subCategory: 'economy',
     defaultSource: 'Financial Express',
+    tier: 'fast',
+  },
+  {
+    id: 'fe-industry',
+    url: 'https://www.financialexpress.com/industry/feed/',
+    domain: 'financialexpress.com',
+    category: 'india_markets',
+    subCategory: 'companies',
+    defaultSource: 'FE Industry',
+    tier: 'fast',
+  },
+  {
+    id: 'ie-business',
+    url: 'https://indianexpress.com/section/business/feed/',
+    domain: 'indianexpress.com',
+    category: 'india_markets',
+    subCategory: 'markets',
+    defaultSource: 'Indian Express Business',
+    tier: 'fast',
   },
   {
     id: 'rbi-official',
-    url: 'https://news.google.com/rss/search?q=site:rbi.org.in+when:24h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=site:rbi.org.in+when:6h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'rbi.org.in',
     category: 'india_markets',
     subCategory: 'regulatory',
     defaultSource: 'RBI Official',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'nse-bse-wire',
-    url: 'https://news.google.com/rss/search?q=(NSE+OR+BSE+OR+%22Block+Deal%22+OR+%22F%26O%22+OR+IPO+OR+Buyback)+when:6h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(NSE+OR+BSE+OR+%22Block+Deal%22+OR+%22F%26O%22+OR+IPO+OR+Buyback)+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'india_markets',
     subCategory: 'stocks',
     defaultSource: 'NSE/BSE Wire',
     isGoogleNews: true,
+    tier: 'fast',
+  },
+  {
+    id: 'exchange-filings-wire',
+    url: 'https://news.google.com/rss/search?q=(%22NSE+filing%22+OR+%22BSE+filing%22+OR+%22exchange+filing%22+OR+%22SEBI+order%22)+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
+    domain: 'news.google.com',
+    category: 'india_markets',
+    subCategory: 'regulatory',
+    defaultSource: 'Exchange Filings Wire',
+    isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'legal-courts-wire',
-    url: 'https://news.google.com/rss/search?q=(site:livelaw.in+OR+site:barandbench.com)+when:12h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(site:livelaw.in+OR+site:barandbench.com)+when:4h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'livelaw.in',
     category: 'india_markets',
     subCategory: 'regulatory',
     defaultSource: 'Legal & Courts Wire',
     isGoogleNews: true,
+    tier: 'fast',
   },
 
   // --- GLOBAL BUSINESS & MARKETS ---
@@ -186,6 +354,25 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'macro',
     defaultSource: 'Bloomberg',
+    tier: 'fast',
+  },
+  {
+    id: 'bloomberg-economics',
+    url: 'https://feeds.bloomberg.com/economics/news.rss',
+    domain: 'bloomberg.com',
+    category: 'global_business',
+    subCategory: 'macro',
+    defaultSource: 'Bloomberg Economics',
+    tier: 'fast',
+  },
+  {
+    id: 'bloomberg-politics',
+    url: 'https://feeds.bloomberg.com/politics/news.rss',
+    domain: 'bloomberg.com',
+    category: 'global_business',
+    subCategory: 'macro',
+    defaultSource: 'Bloomberg Politics',
+    tier: 'fast',
   },
   {
     id: 'wsj-markets',
@@ -194,6 +381,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'global_markets',
     defaultSource: 'Wall Street Journal',
+    tier: 'fast',
   },
   {
     id: 'wsj-business',
@@ -202,6 +390,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'corporate',
     defaultSource: 'Wall Street Journal',
+    tier: 'fast',
   },
   {
     id: 'ft-international',
@@ -210,6 +399,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'macro',
     defaultSource: 'Financial Times',
+    tier: 'fast',
   },
   {
     id: 'cnbc-global',
@@ -218,6 +408,16 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'global_markets',
     defaultSource: 'CNBC',
+    tier: 'fast',
+  },
+  {
+    id: 'cnbc-finance',
+    url: 'https://www.cnbc.com/id/10000664/device/rss/rss.html',
+    domain: 'cnbc.com',
+    category: 'global_business',
+    subCategory: 'global_markets',
+    defaultSource: 'CNBC Finance',
+    tier: 'fast',
   },
   {
     id: 'marketwatch-top',
@@ -226,6 +426,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'global_markets',
     defaultSource: 'MarketWatch',
+    tier: 'fast',
   },
   {
     id: 'investing-news',
@@ -234,6 +435,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'commodities',
     defaultSource: 'Investing.com',
+    tier: 'fast',
   },
   {
     id: 'yahoo-finance',
@@ -242,51 +444,57 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'global_business',
     subCategory: 'corporate',
     defaultSource: 'Yahoo Finance',
+    tier: 'fast',
   },
   {
     id: 'reuters-business',
-    url: 'https://news.google.com/rss/search?q=site:reuters.com+(markets+OR+economy+OR+business+OR+fed+OR+oil)+when:6h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=site:reuters.com+(markets+OR+economy+OR+business+OR+fed+OR+oil)+when:2h&hl=en-US&gl=US&ceid=US:en',
     domain: 'reuters.com',
     category: 'global_business',
     subCategory: 'global_markets',
     defaultSource: 'Reuters',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'ft-gnews',
-    url: 'https://news.google.com/rss/search?q=site:ft.com+when:12h&hl=en-GB&gl=GB&ceid=GB:en',
+    url: 'https://news.google.com/rss/search?q=site:ft.com+when:4h&hl=en-GB&gl=GB&ceid=GB:en',
     domain: 'ft.com',
     category: 'global_business',
     subCategory: 'macro',
     defaultSource: 'Financial Times',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'nikkei-asia',
-    url: 'https://news.google.com/rss/search?q=site:asia.nikkei.com+when:12h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=site:asia.nikkei.com+when:4h&hl=en-US&gl=US&ceid=US:en',
     domain: 'asia.nikkei.com',
     category: 'global_business',
     subCategory: 'macro',
     defaultSource: 'Nikkei Asia',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'barrons-sa',
-    url: 'https://news.google.com/rss/search?q=(site:barrons.com+OR+site:seekingalpha.com)+when:12h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=(site:barrons.com+OR+site:seekingalpha.com)+when:4h&hl=en-US&gl=US&ceid=US:en',
     domain: 'barrons.com',
     category: 'global_business',
     subCategory: 'corporate',
     defaultSource: "Barron's / SA",
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'macro-commodities',
-    url: 'https://news.google.com/rss/search?q=(%22Brent+crude%22+OR+%22gold+prices%22+OR+%22Federal+Reserve%22+OR+%22Treasury+yields%22+OR+OPEC)+when:6h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=(%22Brent+crude%22+OR+%22gold+prices%22+OR+%22Federal+Reserve%22+OR+%22Treasury+yields%22+OR+OPEC)+when:2h&hl=en-US&gl=US&ceid=US:en',
     domain: 'news.google.com',
     category: 'global_business',
     subCategory: 'commodities',
     defaultSource: 'Macro & Commodities',
     isGoogleNews: true,
+    tier: 'fast',
   },
 
   // --- INDIA, REGIONAL & POLITICS ---
@@ -297,6 +505,16 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'pib.gov.in',
     category: 'politics',
     defaultSource: 'PIB Official',
+    timeoutMs: 6200,
+    tier: 'fast',
+  },
+  {
+    id: 'livemint-politics',
+    url: 'https://www.livemint.com/rss/politics',
+    domain: 'livemint.com',
+    category: 'politics',
+    defaultSource: 'LiveMint Politics',
+    tier: 'fast',
   },
   {
     id: 'hindu-national',
@@ -304,6 +522,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thehindu.com',
     category: 'india',
     defaultSource: 'The Hindu',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'hindu-tn',
@@ -311,6 +531,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thehindu.com',
     category: 'india',
     defaultSource: 'The Hindu TN',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'hindu-chennai',
@@ -318,6 +540,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thehindu.com',
     category: 'india',
     defaultSource: 'The Hindu Chennai',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'indian-express',
@@ -325,6 +549,15 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'indianexpress.com',
     category: 'india',
     defaultSource: 'Indian Express',
+    tier: 'fast',
+  },
+  {
+    id: 'ie-explained',
+    url: 'https://indianexpress.com/section/explained/feed/',
+    domain: 'indianexpress.com',
+    category: 'india',
+    defaultSource: 'IE Explained',
+    tier: 'fast',
   },
   {
     id: 'bs-latest',
@@ -332,6 +565,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'business-standard.com',
     category: 'india',
     defaultSource: 'Business Standard',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'toi-top',
@@ -339,6 +574,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'timesofindia.indiatimes.com',
     category: 'india',
     defaultSource: 'Times of India',
+    tier: 'fast',
   },
   {
     id: 'ndtv-top',
@@ -346,6 +582,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'ndtv.com',
     category: 'india',
     defaultSource: 'NDTV News',
+    tier: 'fast',
   },
   {
     id: 'deccan-herald',
@@ -353,6 +590,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'deccanherald.com',
     category: 'india',
     defaultSource: 'Deccan Herald',
+    timeoutMs: 6200,
+    tier: 'fast',
   },
   {
     id: 'hindustan-times',
@@ -360,6 +599,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'hindustantimes.com',
     category: 'india',
     defaultSource: 'Hindustan Times',
+    tier: 'fast',
   },
   {
     id: 'scroll-in',
@@ -367,6 +607,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'scroll.in',
     category: 'india',
     defaultSource: 'Scroll.in',
+    tier: 'fast',
   },
   {
     id: 'the-wire',
@@ -374,22 +615,25 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thewire.in',
     category: 'india',
     defaultSource: 'The Wire',
+    tier: 'fast',
   },
   {
     id: 'south-india-wire',
-    url: 'https://news.google.com/rss/search?q=(Chennai+OR+%22Tamil+Nadu%22+OR+Bengaluru+OR+Hyderabad)+when:6h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(Chennai+OR+%22Tamil+Nadu%22+OR+Bengaluru+OR+Hyderabad)+when:3h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'india',
     defaultSource: 'South India Wire',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'pti-ani-wire',
-    url: 'https://news.google.com/rss/search?q=(%22ANI%22+OR+%22PTI%22)+India+when:4h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(%22ANI%22+OR+%22PTI%22)+India+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'politics',
     defaultSource: 'PTI / ANI Wire',
     isGoogleNews: true,
+    tier: 'fast',
   },
 
   // --- WORLD NEWS ---
@@ -399,6 +643,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'bbc.co.uk',
     category: 'world',
     defaultSource: 'BBC News',
+    tier: 'fast',
   },
   {
     id: 'guardian-world',
@@ -406,6 +651,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'theguardian.com',
     category: 'world',
     defaultSource: 'The Guardian',
+    tier: 'fast',
   },
   {
     id: 'aljazeera-world',
@@ -413,6 +659,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'aljazeera.com',
     category: 'world',
     defaultSource: 'Al Jazeera',
+    tier: 'fast',
   },
   {
     id: 'wsj-world',
@@ -420,6 +667,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'wsj.com',
     category: 'world',
     defaultSource: 'WSJ World',
+    tier: 'fast',
   },
   {
     id: 'nytimes-world',
@@ -427,6 +675,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'nytimes.com',
     category: 'world',
     defaultSource: 'NYTimes World',
+    tier: 'fast',
   },
   {
     id: 'npr-world',
@@ -434,6 +683,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'npr.org',
     category: 'world',
     defaultSource: 'NPR News',
+    tier: 'fast',
   },
   {
     id: 'dw-world',
@@ -441,6 +691,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'dw.com',
     category: 'world',
     defaultSource: 'DW News',
+    tier: 'fast',
   },
   {
     id: 'france24-world',
@@ -448,6 +699,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'france24.com',
     category: 'world',
     defaultSource: 'France 24',
+    tier: 'fast',
   },
   {
     id: 'scmp-world',
@@ -455,14 +707,33 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'scmp.com',
     category: 'world',
     defaultSource: 'SCMP',
+    tier: 'fast',
+  },
+  {
+    id: 'cnbc-world',
+    url: 'https://www.cnbc.com/id/100727362/device/rss/rss.html',
+    domain: 'cnbc.com',
+    category: 'world',
+    defaultSource: 'CNBC World',
+    tier: 'fast',
+  },
+  {
+    id: 'reuters-world',
+    url: 'https://news.google.com/rss/search?q=site:reuters.com+world+when:2h&hl=en-US&gl=US&ceid=US:en',
+    domain: 'reuters.com',
+    category: 'world',
+    defaultSource: 'Reuters World',
+    isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'ap-news',
-    url: 'https://news.google.com/rss/search?q=site:apnews.com+when:6h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=site:apnews.com+when:2h&hl=en-US&gl=US&ceid=US:en',
     domain: 'apnews.com',
     category: 'world',
     defaultSource: 'AP News',
     isGoogleNews: true,
+    tier: 'fast',
   },
 
   // --- TECH, AI & STARTUPS ---
@@ -472,6 +743,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'news.ycombinator.com',
     category: 'tech',
     defaultSource: 'Hacker News',
+    tier: 'general',
   },
   {
     id: 'inc42-feed',
@@ -479,6 +751,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'inc42.com',
     category: 'tech',
     defaultSource: 'Inc42',
+    tier: 'general',
   },
   {
     id: 'techcrunch',
@@ -486,6 +759,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'techcrunch.com',
     category: 'tech',
     defaultSource: 'TechCrunch',
+    tier: 'general',
   },
   {
     id: 'theverge',
@@ -493,6 +767,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'theverge.com',
     category: 'tech',
     defaultSource: 'The Verge',
+    tier: 'general',
   },
   {
     id: 'arstechnica',
@@ -500,6 +775,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'arstechnica.com',
     category: 'tech',
     defaultSource: 'Ars Technica',
+    tier: 'general',
   },
   {
     id: 'wired',
@@ -507,6 +783,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'wired.com',
     category: 'tech',
     defaultSource: 'Wired',
+    tier: 'general',
   },
   {
     id: 'venturebeat-ai',
@@ -514,6 +791,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'venturebeat.com',
     category: 'tech',
     defaultSource: 'VentureBeat AI',
+    tier: 'general',
   },
   {
     id: 'mit-tech-review',
@@ -521,6 +799,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'technologyreview.com',
     category: 'tech',
     defaultSource: 'MIT Tech Review',
+    tier: 'general',
   },
   {
     id: 'entrackr',
@@ -528,6 +807,56 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'entrackr.com',
     category: 'tech',
     defaultSource: 'Entrackr',
+    tier: 'general',
+  },
+  {
+    id: 'et-tech',
+    url: 'https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms',
+    domain: 'economictimes.indiatimes.com',
+    category: 'tech',
+    defaultSource: 'ET Tech',
+    tier: 'general',
+  },
+  {
+    id: 'livemint-tech',
+    url: 'https://www.livemint.com/rss/technology',
+    domain: 'livemint.com',
+    category: 'tech',
+    defaultSource: 'LiveMint Tech',
+    tier: 'general',
+  },
+  {
+    id: 'livemint-ai',
+    url: 'https://www.livemint.com/rss/AI',
+    domain: 'livemint.com',
+    category: 'tech',
+    defaultSource: 'LiveMint AI',
+    tier: 'general',
+  },
+  {
+    id: 'bs-tech',
+    url: 'https://www.business-standard.com/rss/technology-108.rss',
+    domain: 'business-standard.com',
+    category: 'tech',
+    defaultSource: 'BS Tech',
+    timeoutMs: 6200,
+    tier: 'general',
+  },
+  {
+    id: 'bloomberg-tech',
+    url: 'https://feeds.bloomberg.com/technology/news.rss',
+    domain: 'bloomberg.com',
+    category: 'tech',
+    defaultSource: 'Bloomberg Tech',
+    tier: 'general',
+  },
+  {
+    id: 'cnbc-tech',
+    url: 'https://www.cnbc.com/id/19854910/device/rss/rss.html',
+    domain: 'cnbc.com',
+    category: 'tech',
+    defaultSource: 'CNBC Tech',
+    tier: 'general',
   },
 
   // --- SCIENCE & SPACE ---
@@ -537,6 +866,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'phys.org',
     category: 'science',
     defaultSource: 'Phys.org',
+    tier: 'general',
   },
   {
     id: 'space-com',
@@ -544,6 +874,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'space.com',
     category: 'science',
     defaultSource: 'Space.com',
+    tier: 'general',
   },
   {
     id: 'sciencedaily',
@@ -551,6 +882,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'sciencedaily.com',
     category: 'science',
     defaultSource: 'ScienceDaily',
+    tier: 'general',
   },
 
   // --- INTEGRATED GOOGLE NEWS RSS LIVE AGGREGATOR ---
@@ -561,14 +893,16 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'india',
     defaultSource: 'Google News India',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'gnews-politics',
-    url: 'https://news.google.com/rss/search?q=India+Politics+OR+Parliament+OR+Supreme+Court+when:6h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=India+Politics+OR+Parliament+OR+Supreme+Court+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'politics',
     defaultSource: 'Google News Politics',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'gnews-world',
@@ -577,15 +911,17 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'world',
     defaultSource: 'Google News World',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'gnews-india-markets',
-    url: 'https://news.google.com/rss/search?q=(Nifty+OR+Sensex+OR+RBI+OR+SEBI+OR+NSE+OR+BSE)+when:6h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(Nifty+OR+Sensex+OR+RBI+OR+SEBI+OR+NSE+OR+BSE)+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'india_markets',
     subCategory: 'markets',
     defaultSource: 'Google News Markets',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'gnews-global-business',
@@ -595,6 +931,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     subCategory: 'global_markets',
     defaultSource: 'Google News Business',
     isGoogleNews: true,
+    tier: 'fast',
   },
   {
     id: 'gnews-tech',
@@ -603,6 +940,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'tech',
     defaultSource: 'Google News Tech',
     isGoogleNews: true,
+    tier: 'general',
   },
   {
     id: 'gnews-science',
@@ -611,6 +949,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'science',
     defaultSource: 'Google News Science',
     isGoogleNews: true,
+    tier: 'general',
   },
   {
     id: 'gnews-culture',
@@ -619,6 +958,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'culture',
     defaultSource: 'Google News Culture',
     isGoogleNews: true,
+    tier: 'general',
   },
 
   // --- ENTERTAINMENT & CINEMA ---
@@ -628,6 +968,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'timesofindia.indiatimes.com',
     category: 'entertainment',
     defaultSource: 'TOI Entertainment',
+    tier: 'general',
   },
   {
     id: 'ndtv-movies',
@@ -635,6 +976,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'ndtv.com',
     category: 'entertainment',
     defaultSource: 'NDTV Movies',
+    tier: 'general',
   },
   {
     id: 'hindu-cinema',
@@ -642,6 +984,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thehindu.com',
     category: 'entertainment',
     defaultSource: 'The Hindu Cinema',
+    timeoutMs: 6200,
+    tier: 'general',
   },
   {
     id: 'variety-gnews',
@@ -650,6 +994,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'entertainment',
     defaultSource: 'Variety',
     isGoogleNews: true,
+    tier: 'general',
   },
   {
     id: 'hollywood-reporter',
@@ -657,6 +1002,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'hollywoodreporter.com',
     category: 'entertainment',
     defaultSource: 'Hollywood Reporter',
+    tier: 'general',
   },
 
   // --- SPORTS ---
@@ -666,6 +1012,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'timesofindia.indiatimes.com',
     category: 'sports',
     defaultSource: 'TOI Sports',
+    tier: 'general',
   },
   {
     id: 'ndtv-sports',
@@ -673,6 +1020,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'ndtv.com',
     category: 'sports',
     defaultSource: 'NDTV Sports',
+    tier: 'general',
   },
   {
     id: 'hindu-sport',
@@ -680,6 +1028,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'thehindu.com',
     category: 'sports',
     defaultSource: 'The Hindu Sport',
+    timeoutMs: 6200,
+    tier: 'general',
   },
   {
     id: 'cricinfo-gnews',
@@ -688,6 +1038,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'sports',
     defaultSource: 'ESPNcricinfo',
     isGoogleNews: true,
+    tier: 'general',
   },
   {
     id: 'bbc-sport',
@@ -695,6 +1046,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'bbc.co.uk',
     category: 'sports',
     defaultSource: 'BBC Sport',
+    tier: 'general',
   },
   {
     id: 'espn-global',
@@ -702,6 +1054,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'espn.com',
     category: 'sports',
     defaultSource: 'ESPN Global',
+    tier: 'general',
   },
   {
     id: 'sky-sports',
@@ -709,5 +1062,6 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     domain: 'skysports.com',
     category: 'sports',
     defaultSource: 'Sky Sports',
+    tier: 'general',
   },
 ];

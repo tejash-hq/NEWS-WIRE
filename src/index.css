@@ -335,6 +335,7 @@
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
@@ -345,6 +346,7 @@
     overflow-wrap: break-word;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
     transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
       color 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -379,6 +381,26 @@
     color 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* 120 FPS Circular View Transition Theme Wipe */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+.theme-wiping,
+.theme-wiping * {
+  transition: none !important;
+}
+
 /* 120 FPS rendering containment helpers (zero backdrop-filter on scrolling rows) */
 .wire-row-opt {
   content-visibility: auto;
@@ -388,6 +410,25 @@
 
 .wire-card-opt {
   contain: layout style paint;
+}
+
+/* Standalone PWA Safe-Area & Overscroll Helpers */
+.pwa-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pwa-safe-bottom {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pwa-safe-bottom-float {
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pwa-safe-drawer {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overscroll-behavior-y: contain;
 }
 
 /* Terminal tabular numerals helper */

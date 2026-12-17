@@ -4,12 +4,14 @@ import { NewsItem, ViewDensity } from '../types';
 import { NewsCardCompact } from './NewsCardCompact';
 import { NewsCardRich } from './NewsCardRich';
 import { NewsCardWire } from './NewsCardWire';
+import { TerminalWallView } from './TerminalWallView';
 import { Radio, Clock, RotateCcw, Globe, CheckCheck, ChevronDown } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
 import { isEnglishOnlyItem } from '../lib/storyIntelligence';
+import { getTickerMeta } from '../lib/tickerIntelligence';
 
-const INITIAL_RENDER_LIMIT = 75;
-const LOAD_MORE_STEP = 60;
+const INITIAL_RENDER_LIMIT = 100;
+const LOAD_MORE_STEP = 100;
 
 interface NewsRiverListProps {
   items: NewsItem[];
@@ -31,6 +33,9 @@ interface NewsRiverListProps {
   searchQuery?: string;
   onPullGoogleNewsSearch?: (query: string) => void;
   isPullingGoogleNews?: boolean;
+  activeTickerSymbol?: string | null;
+  activeClusterMode?: 'clustered' | 'raw';
+  wallItems?: NewsItem[];
 }
 
 export const NewsRiverList: React.FC<NewsRiverListProps> = ({
@@ -53,6 +58,9 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   searchQuery = '',
   onPullGoogleNewsSearch,
   isPullingGoogleNews = false,
+  activeTickerSymbol = null,
+  activeClusterMode = 'clustered',
+  wallItems,
 }) => {
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -60,10 +68,15 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
 
   // Defensive frontend English-only gatekeeper
   const visibleItems = useMemo(() => items.filter((item) => isEnglishOnlyItem(item)), [items]);
+  const visibleWallItems = useMemo(
+    () => (wallItems ? wallItems.filter((item) => isEnglishOnlyItem(item)) : visibleItems),
+    [wallItems, visibleItems]
+  );
+  const activeTickerMeta = getTickerMeta(activeTickerSymbol);
 
   useEffect(() => {
     setRenderLimit(INITIAL_RENDER_LIMIT);
-  }, [searchQuery, activeSourceFilter, density]);
+  }, [searchQuery, activeSourceFilter, activeTickerSymbol, activeClusterMode, density]);
 
   useEffect(() => {
     if (focusedIndex >= renderLimit - 5 && renderLimit < visibleItems.length) {
@@ -122,7 +135,9 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
     return { newCount, splitIndex: newCount > 0 ? firstOlderIdx : -1 };
   }, [visibleItems, sessionDividerTs]);
 
-  if (visibleItems.length === 0) {
+  const isWallEmpty = density === 'terminal_wall' ? visibleWallItems.length === 0 : visibleItems.length === 0;
+
+  if (isWallEmpty) {
     return (
       <div className="py-20 text-center space-y-4 max-w-md mx-auto">
         <div className="w-12 h-12 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] flex items-center justify-center mx-auto">
@@ -138,6 +153,20 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2">
+          {activeTickerMeta && onPullGoogleNewsSearch && (
+            <button
+              onClick={() => onPullGoogleNewsSearch(activeTickerMeta.googleSearchQuery)}
+              disabled={isPullingGoogleNews}
+              className="font-display inline-flex items-center gap-2 wire-accent-btn font-extrabold uppercase tracking-wider text-[11px] px-4 py-2 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>
+                {isPullingGoogleNews
+                  ? 'PULLING LIVE...'
+                  : `PULL LIVE G-NEWS FOR ${activeTickerMeta.label}`}
+              </span>
+            </button>
+          )}
           {searchQuery.trim() && onPullGoogleNewsSearch && (
             <button
               onClick={() => onPullGoogleNewsSearch(searchQuery.trim())}
@@ -227,7 +256,17 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
 
       {dividerInfo.newCount > 0 && dividerInfo.splitIndex === -1 && renderNewDispatchesDivider(true)}
 
-      {density === 'rich' ? (
+      {density === 'terminal_wall' ? (
+        <TerminalWallView
+          items={visibleWallItems}
+          selectedStoryId={selectedStoryId}
+          isSplitOpen={isSplitOpen}
+          onOpenStory={(story) => onOpenStory(story)}
+          onToggleBookmark={onToggleBookmark}
+          onFilterSource={onFilterSource}
+          activeSourceFilter={activeSourceFilter}
+        />
+      ) : density === 'rich' ? (
         <div className="space-y-3">
           {effectiveRichSplitIndex > 0 ? (
             <>
@@ -377,7 +416,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
       )}
 
       {/* Progressive Windowing Sentinel & Manual Load More Control */}
-      {hasMoreItems && (
+      {density !== 'terminal_wall' && hasMoreItems && (
         <div ref={sentinelRef} className="pt-3 pb-4 flex flex-col items-center justify-center gap-2">
           <button
             onClick={() =>

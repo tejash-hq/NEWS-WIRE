@@ -12,11 +12,15 @@ import {
   getRiverPayload,
   getSourceHealthPayload,
   handleGoogleNewsSearch,
+  handlePublisherDeepPull,
   getRiverCount,
   getLastSyncTime,
   sourceHealthMap,
   startPersistentBackgroundLoops,
+  syncCustomFeeds,
+  validateSingleCustomFeed,
 } from './server/wireEngine.js';
+import { extractArticleFromUrl } from './server/articleExtractor.js';
 
 export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -127,6 +131,21 @@ app.post('/api/news/google-search', async (req, res) => {
   }
 });
 
+// Deep per-publisher backfill (force-refreshes matching RSS feeds + site:domain 24h & 3h Google News pulls)
+app.post('/api/news/source-deep-pull', async (req, res) => {
+  try {
+    const { sourceName, domain } = req.body || {};
+    const result = await handlePublisherDeepPull(sourceName, domain);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.status).json(result.body);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to deep-pull publisher archive.',
+    });
+  }
+});
+
 // Force trigger live RSS & Google News refresh (shares activeSyncPromise lock)
 app.post('/api/news/sync-google-news', async (req, res) => {
   try {
@@ -144,6 +163,59 @@ app.post('/api/news/sync-google-news', async (req, res) => {
       success: false,
       error: 'Failed to sync RSS feeds',
       details: err?.message || 'Unknown sync error',
+    });
+  }
+});
+
+// Register & sync user-configured custom RSS / Google News Topic wires (SSRF-validated)
+app.post('/api/news/custom-feeds/sync', async (req, res) => {
+  try {
+    const { feeds, force } = req.body || {};
+    const result = await syncCustomFeeds(feeds, Boolean(force));
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.status).json(result.body);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to sync custom wires.',
+    });
+  }
+});
+
+// Validate, test-fetch & parse a single custom RSS / Google News Topic wire before adding
+app.post('/api/news/custom-feeds/validate', async (req, res) => {
+  try {
+    const { feed } = req.body || {};
+    const result = await validateSingleCustomFeed(feed);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.status).json(result.body);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to validate custom wire.',
+    });
+  }
+});
+
+// Zero-AI On-Demand Full-Article Extractor (SSRF-validated + 1.5MB cap + SWR CDN caching)
+app.get('/api/article/extract', async (req, res) => {
+  try {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const result = await extractArticleFromUrl(rawUrl);
+    if (result.status === 200 && result.payload.success) {
+      res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1800');
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    res.status(result.status).json(result.payload);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      url: '',
+      paragraphs: [],
+      wordCount: 0,
+      readTimeMinutes: 1,
+      error: err?.message || 'Failed to extract article.',
     });
   }
 });

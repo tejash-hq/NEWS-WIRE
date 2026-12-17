@@ -1,4 +1,4 @@
-import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource } from '../types';
+import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types';
 
 // Strict English-only script gatekeeper: rejects Devanagari (Hindi), Indic, Arabic, and CJK scripts
 export const NON_ENGLISH_SCRIPT_REGEX = /[\u0900-\u097F\u0980-\u0DFF\u0600-\u06FF\u4E00-\u9FFF]/;
@@ -461,22 +461,45 @@ function areHeadlinesSameStory(tokensA: Set<string>, tokensB: Set<string>): bool
   return false;
 }
 
-export function getWatchlistMatches(item: NewsItem, keywords: string[]): string[] {
-  if (!keywords || keywords.length === 0) return [];
-  const clusterTitles = (item.clusteredSources || []).map((c) => c.title).join(' ');
-  const haystack = `${item.title} ${item.summary} ${item.tags.join(' ')} ${item.source} ${clusterTitles}`.toLowerCase();
+interface CompiledWatchlistMatcher {
+  keyword: string;
+  regex: RegExp;
+}
 
-  const matches: string[] = [];
+function compileWatchlistMatchers(keywords: string[]): CompiledWatchlistMatcher[] {
+  if (!keywords || keywords.length === 0) return [];
+  const matchers: CompiledWatchlistMatcher[] = [];
   for (const rawKw of keywords) {
     const kw = rawKw.trim();
     if (!kw) continue;
     const escaped = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const rx = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
-    if (rx.test(haystack)) {
-      matches.push(kw);
+    matchers.push({
+      keyword: kw,
+      regex: new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i'),
+    });
+  }
+  return matchers;
+}
+
+function getWatchlistMatchesWithCompiled(
+  item: NewsItem,
+  matchers: CompiledWatchlistMatcher[]
+): string[] {
+  if (matchers.length === 0) return [];
+  const clusterTitles = (item.clusteredSources || []).map((c) => c.title).join(' ');
+  const haystack = `${item.title} ${item.summary} ${item.tags.join(' ')} ${item.source} ${clusterTitles}`.toLowerCase();
+
+  const matches: string[] = [];
+  for (let i = 0; i < matchers.length; i++) {
+    if (matchers[i].regex.test(haystack)) {
+      matches.push(matchers[i].keyword);
     }
   }
   return matches;
+}
+
+export function getWatchlistMatches(item: NewsItem, keywords: string[]): string[] {
+  return getWatchlistMatchesWithCompiled(item, compileWatchlistMatchers(keywords));
 }
 
 /**
@@ -518,6 +541,193 @@ interface StoryCluster {
   sourcesMap: Map<string, ClusteredSource>;
 }
 
+const SIGNAL_TAG_RULES: { tag: SignalTag; regex: RegExp }[] = [
+  {
+    tag: 'RATE DECISION',
+    regex:
+      /\b(repo rate|rate cut|rate hike|mpc|fomc|fed rate|monetary policy|holds rates|basis points|bps)\b/i,
+  },
+  {
+    tag: 'REGULATORY',
+    regex:
+      /\b(sebi|rbi circular|rbi directive|sec|cci|antitrust|irdai|compliance|ban|penalty|show-cause|circular|framework)\b/i,
+  },
+  {
+    tag: 'EARNINGS',
+    regex:
+      /\b(q1|q2|q3|q4|quarterly results|net profit|ebitda|revenue|pat|dividend|guidance|earnings)\b/i,
+  },
+  {
+    tag: 'M&A / IPO',
+    regex:
+      /\b(ipo|fpo|qip|buyback|block deal|acquisition|acquires|merger|stake|fundraise|valuation)\b/i,
+  },
+  {
+    tag: 'MACRO',
+    regex:
+      /\b(cpi|wpi|inflation|gdp|fiscal deficit|gst collection|pmi|payroll|treasury yield|trade deficit|forex reserves)\b/i,
+  },
+  {
+    tag: 'JUDICIAL',
+    regex:
+      /\b(supreme court|high court|constitution bench|cji|nclt|nclat|sat|verdict|stays|quashes)\b/i,
+  },
+  {
+    tag: 'GEOPOLITICS',
+    regex:
+      /\b(ceasefire|sanctions|airstrike|missile|tariff|trade pact|bilateral|nato|unsc|embargo)\b/i,
+  },
+];
+
+const BPS_REGEX = /\b(\d+(?:\.\d+)?)\s*(?:bps|basis points?)\b/gi;
+const RUPEE_REGEX =
+  /(?:₹|rs\.?\s*|inr\s*)(\d[\d,]*(?:\.\d+)?)(?:\s*(lakh\s+crore|crore|cr|lakh|thousand|k|billion|bn|b|million|mn|m))?\b/gi;
+const CURRENCY_REGEX =
+  /(\$|us\$|usd\s*|€|£)(\d[\d,]*(?:\.\d+)?)(?:\s*(trillion|tn|billion|bn|b|million|mn|m|thousand|k))?\b/gi;
+const PERCENT_REGEX = /(?:^|[\s(])([+-]?\d+(?:\.\d+)?%)(?=$|[\s).,;:!?])/g;
+const QUARTER_FY_REGEX = /\b(Q[1-4]|FY\s?\d{2,4})\b/gi;
+
+function extractSignalTags(title: string, summary: string = ''): SignalTag[] {
+  const combined = `${title} ${summary}`;
+  const tags: SignalTag[] = [];
+  for (let i = 0; i < SIGNAL_TAG_RULES.length; i++) {
+    if (SIGNAL_TAG_RULES[i].regex.test(combined)) {
+      tags.push(SIGNAL_TAG_RULES[i].tag);
+      if (tags.length >= 2) break;
+    }
+  }
+  return tags;
+}
+
+function formatMagnitudeUnit(rawUnit?: string): string {
+  if (!rawUnit) return '';
+  const u = rawUnit.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (u === 'lakh crore') return ' Lakh Cr';
+  if (u === 'crore' || u === 'cr') return ' Cr';
+  if (u === 'lakh') return ' Lakh';
+  if (u === 'trillion' || u === 'tn') return 'T';
+  if (u === 'billion' || u === 'bn' || u === 'b') return 'B';
+  if (u === 'million' || u === 'mn' || u === 'm') return 'M';
+  if (u === 'thousand' || u === 'k') return 'K';
+  return '';
+}
+
+function extractMacroFigures(title: string, summary: string = ''): string[] {
+  const text = `${title} ${summary}`;
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (rawToken: string) => {
+    const clean = rawToken.replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length > 22) return;
+    const key = clean.toLowerCase().replace(/\s+/g, '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(clean);
+  };
+
+  BPS_REGEX.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BPS_REGEX.exec(text)) !== null) {
+    pushUnique(`${m[1]} bps`);
+    if (results.length >= 3) return results;
+  }
+
+  RUPEE_REGEX.lastIndex = 0;
+  while ((m = RUPEE_REGEX.exec(text)) !== null) {
+    const unit = formatMagnitudeUnit(m[2]);
+    pushUnique(`₹${m[1]}${unit}`);
+    if (results.length >= 3) return results;
+  }
+
+  CURRENCY_REGEX.lastIndex = 0;
+  while ((m = CURRENCY_REGEX.exec(text)) !== null) {
+    const prefixRaw = m[1].trim().toLowerCase();
+    const symbol =
+      prefixRaw === '€' ? '€' : prefixRaw === '£' ? '£' : '$';
+    const unit = formatMagnitudeUnit(m[3]);
+    pushUnique(`${symbol}${m[2]}${unit}`);
+    if (results.length >= 3) return results;
+  }
+
+  PERCENT_REGEX.lastIndex = 0;
+  while ((m = PERCENT_REGEX.exec(text)) !== null) {
+    pushUnique(m[1]);
+    if (results.length >= 3) return results;
+  }
+
+  QUARTER_FY_REGEX.lastIndex = 0;
+  while ((m = QUARTER_FY_REGEX.exec(text)) !== null) {
+    pushUnique(m[1].toUpperCase().replace(/\s+/g, ''));
+    if (results.length >= 3) return results;
+  }
+
+  return results;
+}
+
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+
+function computeClusterVelocity(
+  sourcesMap: Map<string, ClusteredSource>
+): {
+  isSurge: boolean;
+  surgeWindowMinutes?: number;
+  velocityWiresCount: number;
+} {
+  // Collapse multiple sub-feed dispatches from the same media group into unique publisher keys
+  // so 1 outlet with regional sub-feeds never triggers a false cross-outlet surge
+  const uniquePubLatestMs = new Map<string, number>();
+  for (const src of sourcesMap.values()) {
+    const pubKey = getPublisherMeta(src.source).canonicalKey;
+    const ms = new Date(src.publishedAt).getTime();
+    const validMs = !Number.isNaN(ms) && ms > 0 ? ms : 0;
+    const prev = uniquePubLatestMs.get(pubKey);
+    if (prev === undefined || validMs > prev) {
+      uniquePubLatestMs.set(pubKey, validMs);
+    }
+  }
+
+  const velocityWiresCount = uniquePubLatestMs.size;
+  if (velocityWiresCount < 3) {
+    return { isSurge: false, velocityWiresCount };
+  }
+
+  const timestamps = Array.from(uniquePubLatestMs.values()).filter((ms) => ms > 0);
+  if (timestamps.length < 3) {
+    return { isSurge: false, velocityWiresCount };
+  }
+
+  timestamps.sort((a, b) => b - a);
+
+  let min3SpanMs = Infinity;
+  for (let i = 0; i <= timestamps.length - 3; i++) {
+    const span = timestamps[i] - timestamps[i + 2];
+    if (span < min3SpanMs) min3SpanMs = span;
+  }
+
+  let min4SpanMs = Infinity;
+  if (timestamps.length >= 4) {
+    for (let i = 0; i <= timestamps.length - 4; i++) {
+      const span = timestamps[i] - timestamps[i + 3];
+      if (span < min4SpanMs) min4SpanMs = span;
+    }
+  }
+
+  const isSurge =
+    min3SpanMs <= FIFTEEN_MINUTES_MS || min4SpanMs <= THIRTY_MINUTES_MS;
+
+  if (!isSurge) {
+    return { isSurge: false, velocityWiresCount };
+  }
+
+  return {
+    isSurge: true,
+    surgeWindowMinutes: Math.max(1, Math.round(min3SpanMs / 60000)),
+    velocityWiresCount,
+  };
+}
+
 const URGENCY_RANK: Record<UrgencyLevel, number> = {
   flash: 4,
   developing: 3,
@@ -550,11 +760,15 @@ export function formatCategoryLabel(category: NewsCategory): string {
 export function processNewsRiver(
   items: NewsItem[],
   watchlistKeywords: string[],
-  mutedPublishers: string[] = []
+  mutedPublishers: string[] = [],
+  options?: { skipClustering?: boolean }
 ): NewsItem[] {
   if (!items || items.length === 0) return [];
 
   const mutedSet = new Set(mutedPublishers.map((m) => m.toLowerCase()));
+  const watchlistMatchers = compileWatchlistMatchers(watchlistKeywords);
+  const fallbackNowMs = Date.now();
+  const skipClustering = Boolean(options?.skipClustering);
 
   const normalized = items
     .filter((item) => {
@@ -566,39 +780,75 @@ export function processNewsRiver(
     })
     .map((item) => {
       const normalizedCat = normalizeCategory(item);
+      const parsedMs = new Date(item.publishedAt).getTime();
       return {
-        ...item,
-        category: normalizedCat,
-        urgency: classifyStrictUrgency(item.title, item.summary, normalizedCat, item.urgency),
-        clusteredSources: [] as ClusteredSource[],
+        pubMs: Number.isNaN(parsedMs) ? 0 : parsedMs,
+        pubKey: getPublisherMeta(item.source).canonicalKey,
+        item: {
+          ...item,
+          category: normalizedCat,
+          urgency: classifyStrictUrgency(item.title, item.summary, normalizedCat, item.urgency),
+          clusteredSources: [] as ClusteredSource[],
+        },
       };
     })
-    .sort((a, b) => {
-      const ta = new Date(a.publishedAt).getTime() || 0;
-      const tb = new Date(b.publishedAt).getTime() || 0;
-      return tb - ta;
+    .sort((a, b) => b.pubMs - a.pubMs);
+
+  if (skipClustering) {
+    return normalized.map((entry) => {
+      const finalized: NewsItem = {
+        ...entry.item,
+        clusteredSources: [],
+        isSurge: false,
+        velocityWiresCount: 1,
+        signalTags: extractSignalTags(entry.item.title, entry.item.summary),
+        extractedFigures: extractMacroFigures(entry.item.title, entry.item.summary),
+      };
+      return {
+        ...finalized,
+        matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),
+      };
     });
+  }
 
   const clusters: StoryCluster[] = [];
+  const tokenToClusterIndices = new Map<string, number[]>();
   const MAX_CLUSTER_WINDOW_MS = 36 * 60 * 60 * 1000;
 
-  for (const item of normalized) {
+  for (let n = 0; n < normalized.length; n++) {
+    const entry = normalized[n];
+    const item = entry.item;
+    const pubMs = entry.pubMs || fallbackNowMs;
+    const pubKey = entry.pubKey;
     const tokens = extractHeadlineTokens(item.title);
-    const pubMs = new Date(item.publishedAt).getTime() || Date.now();
-    const pubKey = getPublisherMeta(item.source).canonicalKey;
+    const sourceEntryKey = `${pubKey}::${item.id}`;
 
     let matchedCluster: StoryCluster | null = null;
-    for (const cluster of clusters) {
-      if (Math.abs(cluster.publishedMs - pubMs) > MAX_CLUSTER_WINDOW_MS) continue;
-      if (areHeadlinesSameStory(tokens, cluster.tokens)) {
-        matchedCluster = cluster;
-        break;
+    if (tokens.size >= 2) {
+      const candidateHits = new Map<number, number>();
+      for (const token of tokens) {
+        const clusterIndices = tokenToClusterIndices.get(token);
+        if (!clusterIndices) continue;
+        for (let i = 0; i < clusterIndices.length; i++) {
+          const clusterIdx = clusterIndices[i];
+          candidateHits.set(clusterIdx, (candidateHits.get(clusterIdx) || 0) + 1);
+        }
+      }
+
+      for (const [clusterIdx, hitCount] of candidateHits.entries()) {
+        if (hitCount < 2) continue;
+        const cluster = clusters[clusterIdx];
+        if (Math.abs(cluster.publishedMs - pubMs) > MAX_CLUSTER_WINDOW_MS) continue;
+        if (areHeadlinesSameStory(tokens, cluster.tokens)) {
+          matchedCluster = cluster;
+          break;
+        }
       }
     }
 
     if (!matchedCluster) {
       const sourcesMap = new Map<string, ClusteredSource>();
-      sourcesMap.set(pubKey, {
+      sourcesMap.set(sourceEntryKey, {
         id: item.id,
         source: item.source,
         title: item.title,
@@ -607,15 +857,23 @@ export function processNewsRiver(
         publishedAt: item.publishedAt,
         isGoogleNews: item.isGoogleNews,
       });
+      const newClusterIdx = clusters.length;
       clusters.push({
         master: item,
         tokens,
         publishedMs: pubMs,
         sourcesMap,
       });
-    } else {
-      const masterPubKey = getPublisherMeta(matchedCluster.master.source).canonicalKey;
 
+      for (const token of tokens) {
+        let list = tokenToClusterIndices.get(token);
+        if (!list) {
+          list = [];
+          tokenToClusterIndices.set(token, list);
+        }
+        list.push(newClusterIdx);
+      }
+    } else {
       if (URGENCY_RANK[item.urgency] > URGENCY_RANK[matchedCluster.master.urgency]) {
         matchedCluster.master.urgency = item.urgency;
       }
@@ -623,8 +881,8 @@ export function processNewsRiver(
         matchedCluster.master.bookmarked = true;
       }
 
-      if (pubKey !== masterPubKey && !matchedCluster.sourcesMap.has(pubKey)) {
-        matchedCluster.sourcesMap.set(pubKey, {
+      if (!matchedCluster.sourcesMap.has(sourceEntryKey)) {
+        matchedCluster.sourcesMap.set(sourceEntryKey, {
           id: item.id,
           source: item.source,
           title: item.title,
@@ -637,29 +895,31 @@ export function processNewsRiver(
     }
   }
 
-  return clusters
-    .map((c) => {
-      const masterPubKey = getPublisherMeta(c.master.source).canonicalKey;
-      const altSources: ClusteredSource[] = [];
-      for (const [k, v] of c.sourcesMap.entries()) {
-        if (k !== masterPubKey) {
-          altSources.push(v);
-        }
+  // Clusters are already populated from descending publishedMs order; sort once using cached cluster.publishedMs
+  clusters.sort((a, b) => b.publishedMs - a.publishedMs);
+
+  return clusters.map((c) => {
+    const altSources: ClusteredSource[] = [];
+    for (const v of c.sourcesMap.values()) {
+      if (v.id !== c.master.id) {
+        altSources.push(v);
       }
-      const finalized: NewsItem = {
-        ...c.master,
-        clusteredSources: altSources,
-      };
-      return {
-        ...finalized,
-        matchedWatchlist: getWatchlistMatches(finalized, watchlistKeywords),
-      };
-    })
-    .sort((a, b) => {
-      const ta = new Date(a.publishedAt).getTime() || 0;
-      const tb = new Date(b.publishedAt).getTime() || 0;
-      return tb - ta;
-    });
+    }
+    const velocity = computeClusterVelocity(c.sourcesMap);
+    const finalized: NewsItem = {
+      ...c.master,
+      clusteredSources: altSources,
+      isSurge: velocity.isSurge,
+      surgeWindowMinutes: velocity.surgeWindowMinutes,
+      velocityWiresCount: velocity.velocityWiresCount,
+      signalTags: extractSignalTags(c.master.title, c.master.summary),
+      extractedFigures: extractMacroFigures(c.master.title, c.master.summary),
+    };
+    return {
+      ...finalized,
+      matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),
+    };
+  });
 }
 
 function splitCleanSentences(text: string): string[] {
@@ -688,19 +948,30 @@ export function buildDeterministicBrief(
     item.title;
 
   const altSources = item.clusteredSources || [];
-  const totalOutlets = 1 + altSources.length;
+  const totalOutlets = item.velocityWiresCount || 1 + altSources.length;
   const corroboratingOutlets = [item.source, ...altSources.map((c) => c.source)];
 
-  const corroborationSummary =
-    totalOutlets > 1
-      ? `Confirmed across ${totalOutlets} independent wires (${corroboratingOutlets.slice(0, 4).join(', ')}${
-          corroboratingOutlets.length > 4 ? ` +${corroboratingOutlets.length - 4} more` : ''
-        }).`
-      : `Single-source wire dispatch from ${item.source}${item.isGoogleNews ? ' via Google News aggregation' : ' direct RSS feed'}.`;
+  const corroborationSummary = item.isSurge
+    ? `HIGH-VELOCITY SURGE: Corroborated by ${totalOutlets} wires within ${
+        item.surgeWindowMinutes || 1
+      } minute${(item.surgeWindowMinutes || 1) === 1 ? '' : 's'} (${corroboratingOutlets
+        .slice(0, 4)
+        .join(', ')}${
+        corroboratingOutlets.length > 4 ? ` +${corroboratingOutlets.length - 4} more` : ''
+      }).`
+    : totalOutlets > 1
+    ? `Confirmed across ${totalOutlets} independent wires (${corroboratingOutlets.slice(0, 4).join(', ')}${
+        corroboratingOutlets.length > 4 ? ` +${corroboratingOutlets.length - 4} more` : ''
+      }).`
+    : `Single-source wire dispatch from ${item.source}${item.isGoogleNews ? ' via Google News aggregation' : ' direct RSS feed'}.`;
 
   const watchlistHits = item.matchedWatchlist || [];
   let signalReason = 'Routine chronological wire dispatch.';
-  if (item.urgency === 'flash') {
+  if (item.isSurge) {
+    signalReason = `HIGH-VELOCITY SURGE: Corroborated by ${totalOutlets} wires within ${
+      item.surgeWindowMinutes || 1
+    } minute${(item.surgeWindowMinutes || 1) === 1 ? '' : 's'}.`;
+  } else if (item.urgency === 'flash') {
     signalReason = 'High-impact regulatory, judicial, central bank, market shock, or geopolitical trigger detected.';
   } else if (item.urgency === 'developing') {
     signalReason = 'Active policy, corporate, macro, or breaking wire signal.';

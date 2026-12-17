@@ -8,6 +8,7 @@ import {
   ListFilter,
   LayoutList,
   Grid2X2,
+  Columns3,
   Clock,
   BookmarkCheck,
   RefreshCw,
@@ -23,11 +24,22 @@ import {
   Moon,
   Palette,
   Check,
+  Trash2,
+  Rss,
+  Download,
 } from 'lucide-react';
 import { LiveWireLogo } from './LiveWireLogo';
-import { ViewDensity, SourceHealthEntry, ThemeId, ThemeMode } from '../types';
+import {
+  ViewDensity,
+  SourceHealthEntry,
+  ThemeId,
+  ThemeMode,
+  CustomFeedDefinition,
+  NewsCategory,
+} from '../types';
 import { getPublisherMeta } from '../lib/storyIntelligence';
 import { THEME_DEFINITIONS } from '../lib/themeConfig';
+import { buildGoogleNewsTopicUrl } from '../lib/customFeeds';
 
 interface HeaderProps {
   density: ViewDensity;
@@ -64,7 +76,16 @@ interface HeaderProps {
   themeId: ThemeId;
   themeMode: ThemeMode;
   onSelectTheme: (theme: ThemeId) => void;
-  onToggleThemeMode: () => void;
+  onToggleThemeMode: (e?: React.MouseEvent<HTMLButtonElement>) => void;
+  customFeeds: CustomFeedDefinition[];
+  onValidateAndAddCustomFeed: (
+    draft: Omit<CustomFeedDefinition, 'id' | 'createdAt'>
+  ) => Promise<{ ok: boolean; message: string }>;
+  onToggleCustomFeed: (id: string) => Promise<void>;
+  onDeleteCustomFeed: (id: string) => Promise<void>;
+  onSyncCustomFeedsNow: () => Promise<void>;
+  onDeepPullSource?: (sourceName: string, domain?: string) => void;
+  deepPullingSource?: string | null;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -103,12 +124,33 @@ export const Header: React.FC<HeaderProps> = ({
   themeMode,
   onSelectTheme,
   onToggleThemeMode,
+  customFeeds,
+  onValidateAndAddCustomFeed,
+  onToggleCustomFeed,
+  onDeleteCustomFeed,
+  onSyncCustomFeedsNow,
+  onDeepPullSource,
+  deepPullingSource = null,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
   const [newKeyword, setNewKeyword] = useState<string>('');
   const [sourceFilterText, setSourceFilterText] = useState<string>('');
+  const [sourcesTab, setSourcesTab] = useState<'all' | 'custom'>('all');
+  const [customMode, setCustomMode] = useState<'gnews_topic' | 'rss'>('gnews_topic');
+  const [customName, setCustomName] = useState<string>('');
+  const [customTopicQuery, setCustomTopicQuery] = useState<string>('');
+  const [customRssUrl, setCustomRssUrl] = useState<string>('');
+  const [customWhenWindow, setCustomWhenWindow] =
+    useState<CustomFeedDefinition['whenWindow']>('2h');
+  const [customCategory, setCustomCategory] = useState<NewsCategory>('india_markets');
+  const [isValidatingCustomFeed, setIsValidatingCustomFeed] = useState<boolean>(false);
+  const [isSyncingCustomFeeds, setIsSyncingCustomFeeds] = useState<boolean>(false);
+  const [customFeedNotice, setCustomFeedNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const watchlistRef = useRef<HTMLDivElement | null>(null);
   const sourceStatusRef = useRef<HTMLDivElement | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -231,6 +273,76 @@ export const Header: React.FC<HeaderProps> = ({
 
   const mutedSet = useMemo(() => new Set(mutedSources.map((m) => m.toLowerCase())), [mutedSources]);
 
+  const sourceHealthById = useMemo(() => {
+    const map = new Map<string, SourceHealthEntry>();
+    for (const s of sourceHealth) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sourceHealth]);
+
+  const handleAddCustomWireSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isValidatingCustomFeed) return;
+
+    const cleanName = customName.trim();
+    if (!cleanName) {
+      setCustomFeedNotice({ ok: false, message: 'Please enter a wire name.' });
+      return;
+    }
+
+    let resolvedUrl = '';
+    let topicQuery: string | undefined;
+    if (customMode === 'gnews_topic') {
+      const q = customTopicQuery.trim();
+      if (!q) {
+        setCustomFeedNotice({ ok: false, message: 'Please enter a topic query.' });
+        return;
+      }
+      topicQuery = q;
+      resolvedUrl = buildGoogleNewsTopicUrl(q, customWhenWindow);
+    } else {
+      const rawUrl = customRssUrl.trim();
+      if (!rawUrl) {
+        setCustomFeedNotice({ ok: false, message: 'Please enter an RSS or Atom feed URL.' });
+        return;
+      }
+      resolvedUrl = rawUrl;
+    }
+
+    setIsValidatingCustomFeed(true);
+    setCustomFeedNotice(null);
+    try {
+      const result = await onValidateAndAddCustomFeed({
+        name: cleanName,
+        mode: customMode,
+        url: resolvedUrl,
+        topicQuery,
+        whenWindow: customMode === 'gnews_topic' ? customWhenWindow : undefined,
+        category: customCategory,
+        enabled: true,
+      });
+      setCustomFeedNotice(result);
+      if (result.ok) {
+        setCustomName('');
+        setCustomTopicQuery('');
+        setCustomRssUrl('');
+      }
+    } finally {
+      setIsValidatingCustomFeed(false);
+    }
+  };
+
+  const handleSyncCustomClick = async () => {
+    if (isSyncingCustomFeeds) return;
+    setIsSyncingCustomFeeds(true);
+    try {
+      await onSyncCustomFeedsNow();
+    } finally {
+      setIsSyncingCustomFeeds(false);
+    }
+  };
+
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchQuery.trim()) {
       e.preventDefault();
@@ -332,7 +444,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isWatchlistOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -451,13 +563,13 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isSourceStatusOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[440px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[78dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[490px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h4 className="font-display text-xs font-extrabold tracking-tight text-[var(--text-primary)] uppercase">
-                      WIRE SOURCE DIRECTORY &amp; MUTES
+                      WIRE SOURCE DIRECTORY &amp; CUSTOM WIRES
                     </h4>
                     <p className="font-body text-[11px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
                       <span className="text-[var(--accent-positive)] font-semibold">
@@ -474,7 +586,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {mutedSources.length > 0 && (
+                    {mutedSources.length > 0 && sourcesTab === 'all' && (
                       <button
                         onClick={onClearMutedSources}
                         className="font-display px-2 py-1 rounded text-[10px] font-extrabold uppercase bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border border-[var(--accent-warning-border)] cursor-pointer"
@@ -492,100 +604,397 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </div>
 
-                <input
-                  type="text"
-                  value={sourceFilterText}
-                  onChange={(e) => setSourceFilterText(e.target.value)}
-                  placeholder="Filter wires (e.g. Moneycontrol, SEBI, Reuters)..."
-                  className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
-                />
+                {/* Directory Tabs: ALL WIRES vs + CUSTOM WIRES */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => setSourcesTab('all')}
+                    className={`font-display px-2.5 py-1.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                      sourcesTab === 'all'
+                        ? 'wire-accent-btn'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    ALL WIRES ({healthCounts.total})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourcesTab('custom')}
+                    className={`font-display px-2.5 py-1.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                      sourcesTab === 'custom'
+                        ? 'wire-accent-btn'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    + CUSTOM WIRES ({customFeeds.length})
+                  </button>
+                </div>
 
-                <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-elevated)]">
-                  {filteredSources.length === 0 ? (
-                    <div className="p-4 text-center font-body text-xs text-[var(--text-muted)] font-medium">
-                      {sourceHealth.length === 0
-                        ? 'Syncing verified RSS wires...'
-                        : 'No sources match filter.'}
+                {sourcesTab === 'all' ? (
+                  <>
+                    <input
+                      type="text"
+                      value={sourceFilterText}
+                      onChange={(e) => setSourceFilterText(e.target.value)}
+                      placeholder="Filter wires (e.g. Moneycontrol, SEBI, Reuters)..."
+                      className="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                    />
+
+                    <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-elevated)]">
+                      {filteredSources.length === 0 ? (
+                        <div className="p-4 text-center font-body text-xs text-[var(--text-muted)] font-medium">
+                          {sourceHealth.length === 0
+                            ? 'Syncing verified RSS wires...'
+                            : 'No sources match filter.'}
+                        </div>
+                      ) : (
+                        filteredSources.map((src) => {
+                          const pubKey = getPublisherMeta(src.name).canonicalKey;
+                          const isMuted =
+                            mutedSet.has(pubKey) || mutedSet.has(src.name.toLowerCase());
+                          const statusDot =
+                            src.status === 'live'
+                              ? 'bg-[var(--accent-positive)]'
+                              : src.status === 'failover'
+                              ? 'bg-[var(--accent-warning)]'
+                              : src.status === 'error'
+                              ? 'bg-[var(--accent-urgent)]'
+                              : 'bg-[var(--text-muted)]';
+                          const statusLabel =
+                            src.status === 'live'
+                              ? 'LIVE'
+                              : src.status === 'failover'
+                              ? 'G-FAILOVER'
+                              : src.status === 'error'
+                              ? 'ERR'
+                              : 'WAIT';
+
+                          return (
+                            <div
+                              key={src.id}
+                              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                                isMuted ? 'opacity-55' : 'hover:bg-[var(--bg-hover)]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
+                                  <span className="font-display font-bold text-[var(--text-primary)] truncate">
+                                    {src.name}
+                                  </span>
+                                  {src.isCustom && (
+                                    <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] shrink-0">
+                                      CUSTOM
+                                    </span>
+                                  )}
+                                  {src.isGoogleNews && (
+                                    <span className="inline-flex items-center justify-center w-4 h-4 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] shrink-0">
+                                      G
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                                  <span className="font-display uppercase font-bold">
+                                    {statusLabel}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{src.itemCount} items</span>
+                                  {typeof src.latencyMs === 'number' && (
+                                    <>
+                                      <span>·</span>
+                                      <span>{src.latencyMs}ms</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {onDeepPullSource && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeepPullSource(src.name, src.domain)}
+                                    disabled={deepPullingSource === src.name}
+                                    className="font-display flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold uppercase border bg-[var(--bg-surface)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary-soft)] border-[var(--border-subtle)] hover:border-[var(--accent-primary-border)] transition-colors cursor-pointer disabled:opacity-60"
+                                    title={`Deep pull up to 100+ dispatches from ${src.name}`}
+                                  >
+                                    {deepPullingSource === src.name ? (
+                                      <RefreshCw className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span className="hidden sm:inline">PULL</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  onClick={() => onToggleMuteSource(pubKey)}
+                                  className={`font-display flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold uppercase border transition-colors cursor-pointer ${
+                                    isMuted
+                                      ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
+                                      : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                                  }`}
+                                  title={isMuted ? `Unmute ${src.name}` : `Mute ${src.name}`}
+                                >
+                                  {isMuted ? (
+                                    <>
+                                      <EyeOff className="w-3 h-3" />
+                                      <span>MUTED</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-3 h-3" />
+                                      <span>MUTE</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                {src.isCustom && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void onDeleteCustomFeed(src.id.replace(/^custom-/, ''))
+                                    }
+                                    className="p-1.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--accent-urgent)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                                    title={`Delete custom wire ${src.name}`}
+                                    aria-label={`Delete custom wire ${src.name}`}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
-                  ) : (
-                    filteredSources.map((src) => {
-                      const pubKey = getPublisherMeta(src.name).canonicalKey;
-                      const isMuted = mutedSet.has(pubKey) || mutedSet.has(src.name.toLowerCase());
-                      const statusDot =
-                        src.status === 'live'
-                          ? 'bg-[var(--accent-positive)]'
-                          : src.status === 'failover'
-                          ? 'bg-[var(--accent-warning)]'
-                          : src.status === 'error'
-                          ? 'bg-[var(--accent-urgent)]'
-                          : 'bg-[var(--text-muted)]';
-                      const statusLabel =
-                        src.status === 'live'
-                          ? 'LIVE'
-                          : src.status === 'failover'
-                          ? 'G-FAILOVER'
-                          : src.status === 'error'
-                          ? 'ERR'
-                          : 'WAIT';
-
-                      return (
-                        <div
-                          key={src.id}
-                          className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
-                            isMuted ? 'opacity-55' : 'hover:bg-[var(--bg-hover)]'
+                  </>
+                ) : (
+                  <div className="space-y-3">
+                    {/* Add Custom Wire Builder */}
+                    <form
+                      onSubmit={handleAddCustomWireSubmit}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
+                    >
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setCustomMode('gnews_topic')}
+                          className={`font-display flex items-center justify-center gap-1 px-2 py-1.5 rounded text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                            customMode === 'gnews_topic'
+                              ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-subtle)]'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
-                              <span className="font-display font-bold text-[var(--text-primary)] truncate">
-                                {src.name}
-                              </span>
-                              {src.isGoogleNews && (
-                                <span className="inline-flex items-center justify-center w-4 h-4 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] shrink-0">
-                                  G
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
-                              <span className="font-display uppercase font-bold">{statusLabel}</span>
-                              <span>·</span>
-                              <span>{src.itemCount} items</span>
-                              {typeof src.latencyMs === 'number' && (
-                                <>
-                                  <span>·</span>
-                                  <span>{src.latencyMs}ms</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
+                          <Globe className="w-3 h-3" />
+                          <span>GOOGLE NEWS TOPIC WIRE</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomMode('rss')}
+                          className={`font-display flex items-center justify-center gap-1 px-2 py-1.5 rounded text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                            customMode === 'rss'
+                              ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          <Rss className="w-3 h-3" />
+                          <span>DIRECT RSS / ATOM URL</span>
+                        </button>
+                      </div>
 
-                          <button
-                            onClick={() => onToggleMuteSource(pubKey)}
-                            className={`font-display flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold uppercase border transition-colors cursor-pointer shrink-0 ${
-                              isMuted
-                                ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
-                                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
-                            }`}
-                            title={isMuted ? `Unmute ${src.name}` : `Mute ${src.name}`}
+                      <input
+                        type="text"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder="Wire Name (e.g. India Semiconductor Wire)"
+                        maxLength={60}
+                        className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                      />
+
+                      {customMode === 'gnews_topic' ? (
+                        <input
+                          type="text"
+                          value={customTopicQuery}
+                          onChange={(e) => setCustomTopicQuery(e.target.value)}
+                          placeholder="Topic Query (e.g. SEBI OR IPO OR Defence Contracts)"
+                          maxLength={180}
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      ) : (
+                        <input
+                          type="url"
+                          value={customRssUrl}
+                          onChange={(e) => setCustomRssUrl(e.target.value)}
+                          placeholder="https://publisher.com/rss/feed.xml"
+                          className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 font-body text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                        />
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {customMode === 'gnews_topic' && (
+                          <select
+                            value={customWhenWindow}
+                            onChange={(e) =>
+                              setCustomWhenWindow(
+                                e.target.value as CustomFeedDefinition['whenWindow']
+                              )
+                            }
+                            aria-label="Freshness window"
+                            className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1.5 font-display text-[10px] font-extrabold uppercase text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
                           >
-                            {isMuted ? (
-                              <>
-                                <EyeOff className="w-3 h-3" />
-                                <span>MUTED</span>
-                              </>
-                            ) : (
-                              <>
-                                <Eye className="w-3 h-3" />
-                                <span>MUTE</span>
-                              </>
-                            )}
-                          </button>
+                            <option value="1h">WINDOW: 1H</option>
+                            <option value="2h">WINDOW: 2H</option>
+                            <option value="6h">WINDOW: 6H</option>
+                            <option value="12h">WINDOW: 12H</option>
+                            <option value="24h">WINDOW: 24H</option>
+                          </select>
+                        )}
+
+                        <select
+                          value={customCategory}
+                          onChange={(e) => setCustomCategory(e.target.value as NewsCategory)}
+                          aria-label="Desk Category"
+                          className="flex-1 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg px-2 py-1.5 font-display text-[10px] font-extrabold uppercase text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                        >
+                          <option value="india_markets">DESK: INDIA MARKETS</option>
+                          <option value="global_business">DESK: GLOBAL BIZ</option>
+                          <option value="india">DESK: INDIA</option>
+                          <option value="politics">DESK: POLITICS</option>
+                          <option value="world">DESK: WORLD</option>
+                          <option value="tech">DESK: TECH &amp; AI</option>
+                          <option value="science">DESK: SCIENCE</option>
+                          <option value="sports">DESK: SPORTS</option>
+                          <option value="entertainment">DESK: CINEMA</option>
+                          <option value="culture">DESK: CULTURE</option>
+                        </select>
+
+                        <button
+                          type="submit"
+                          disabled={isValidatingCustomFeed}
+                          className="font-display inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg wire-accent-btn text-[10px] font-extrabold uppercase tracking-wider cursor-pointer disabled:opacity-60"
+                        >
+                          {isValidatingCustomFeed ? (
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          <span>
+                            {isValidatingCustomFeed ? 'VERIFYING...' : 'VERIFY & ADD WIRE'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {customFeedNotice && (
+                        <div
+                          className={`rounded-md px-2.5 py-2 font-body text-[11px] font-medium border ${
+                            customFeedNotice.ok
+                              ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                              : 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                          }`}
+                        >
+                          {customFeedNotice.message}
                         </div>
-                      );
-                    })
-                  )}
-                </div>
+                      )}
+                    </form>
+
+                    {/* Saved Custom Wires List */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)]">
+                          SAVED CUSTOM WIRES ({customFeeds.length}/30)
+                        </span>
+                        {customFeeds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSyncCustomClick()}
+                            disabled={isSyncingCustomFeeds}
+                            className="font-display inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[10px] font-extrabold uppercase text-[var(--accent-primary)] border border-[var(--border-subtle)] cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              className={`w-2.5 h-2.5 ${
+                                isSyncingCustomFeeds ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>{isSyncingCustomFeeds ? 'SYNCING...' : 'SYNC NOW'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-48 overflow-y-auto divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-elevated)]">
+                        {customFeeds.length === 0 ? (
+                          <div className="p-3.5 text-center font-body text-[11px] text-[var(--text-muted)]">
+                            No custom wires yet. Add any direct RSS feed or Google News topic search above.
+                          </div>
+                        ) : (
+                          customFeeds.map((feed) => {
+                            const health = sourceHealthById.get(`custom-${feed.id}`);
+                            const dotColor = !feed.enabled
+                              ? 'bg-[var(--text-muted)]'
+                              : health?.status === 'live'
+                              ? 'bg-[var(--accent-positive)]'
+                              : health?.status === 'error'
+                              ? 'bg-[var(--accent-urgent)]'
+                              : 'bg-[var(--accent-warning)]';
+
+                            return (
+                              <div
+                                key={feed.id}
+                                className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                                  feed.enabled ? '' : 'opacity-60'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                                    <span className="font-display font-bold text-[var(--text-primary)] truncate">
+                                      {feed.name}
+                                    </span>
+                                    <span className="font-display text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
+                                      {feed.mode === 'gnews_topic'
+                                        ? `G-TOPIC · ${(feed.whenWindow || '2h').toUpperCase()}`
+                                        : 'RSS'}
+                                    </span>
+                                  </div>
+                                  <div className="font-body text-[10px] text-[var(--text-muted)] truncate mt-0.5 tabular-nums">
+                                    {feed.enabled
+                                      ? `${health?.itemCount ?? 0} items · ${feed.category.replace(
+                                          '_',
+                                          ' '
+                                        )}`
+                                      : 'Paused'}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => void onToggleCustomFeed(feed.id)}
+                                    className={`font-display px-2 py-1 rounded text-[10px] font-extrabold uppercase border cursor-pointer ${
+                                      feed.enabled
+                                        ? 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                                        : 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                    }`}
+                                  >
+                                    {feed.enabled ? 'PAUSE' : 'ENABLE'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void onDeleteCustomFeed(feed.id)}
+                                    className="p-1.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--accent-urgent)] border border-[var(--border-subtle)] cursor-pointer"
+                                    title={`Delete ${feed.name}`}
+                                    aria-label={`Delete ${feed.name}`}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -608,6 +1017,8 @@ export const Header: React.FC<HeaderProps> = ({
             <span>Enter Read</span>
             <span className="opacity-40">·</span>
             <span>S Save</span>
+            <span className="opacity-40">·</span>
+            <span>1-6 Desks</span>
             <span className="opacity-40">·</span>
             <span>/ Search</span>
           </span>
@@ -643,7 +1054,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isThemeMenuOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between px-1">
@@ -781,6 +1192,18 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <ListFilter className="w-3.5 h-3.5" />
             </button>
+            <button
+              onClick={() => setDensity('terminal_wall')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'terminal_wall'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="3-Column Terminal Wall View"
+              aria-label="3-Column Terminal Wall View"
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
@@ -910,6 +1333,18 @@ export const Header: React.FC<HeaderProps> = ({
               aria-label="Headline Ticker View"
             >
               <ListFilter className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setDensity('terminal_wall')}
+              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                density === 'terminal_wall'
+                  ? 'wire-accent-btn'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+              title="3-Column Terminal Wall View"
+              aria-label="3-Column Terminal Wall View"
+            >
+              <Columns3 className="w-4 h-4" />
             </button>
           </div>
         </div>

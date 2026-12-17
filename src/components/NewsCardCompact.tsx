@@ -1,6 +1,6 @@
 import React from 'react';
 import { NewsItem } from '../types';
-import { Bookmark, BookmarkCheck, ExternalLink, Flame, Volume2, Layers } from 'lucide-react';
+import { Bookmark, BookmarkCheck, ExternalLink, Flame, Volume2, Layers, Zap } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText } from '../lib/stringUtils';
 import { getPublisherMeta } from '../lib/storyIntelligence';
@@ -43,6 +43,11 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
     const watchlistMatches = item.matchedWatchlist || [];
     const hasWatchlistMatch = watchlistMatches.length > 0;
     const isFlash = item.urgency === 'flash';
+    const isSurge = Boolean(item.isSurge);
+    const wireCount = item.velocityWiresCount || clusterCount + 1;
+    const surgeMins = item.surgeWindowMinutes || 1;
+    const signalTags = item.signalTags || [];
+    const extractedFigures = item.extractedFigures || [];
     const isSourceFiltered =
       activeSourceFilter !== 'all' &&
       activeSourceFilter.toLowerCase() === item.source.toLowerCase();
@@ -53,6 +58,8 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
       ? 'border-l-[3px] border-l-[var(--accent-primary)]'
       : isFlash || hasWatchlistMatch
       ? 'border-l-[3px] border-l-[var(--accent-urgent)]'
+      : isSurge
+      ? 'border-l-[3px] border-l-[var(--accent-warning)]'
       : '';
 
     return (
@@ -134,6 +141,22 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
                 </span>
               )}
 
+              {isSurge && (
+                <span className="font-display inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-warning)] bg-[var(--accent-warning-soft)] border border-[var(--accent-warning-border)]">
+                  <Zap className="w-3 h-3" />
+                  SURGE · {wireCount}W/{surgeMins}m
+                </span>
+              )}
+
+              {signalTags.slice(0, 2).map((sig) => (
+                <span
+                  key={sig}
+                  className="font-display inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+                >
+                  {sig}
+                </span>
+              ))}
+
               {item.urgency === 'developing' && (
                 <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-primary)]">
                   · DEVELOPING
@@ -163,6 +186,19 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             <p className="font-body text-xs sm:text-[13px] font-normal text-[var(--text-secondary)] line-clamp-2 leading-relaxed break-words">
               {sanitizeNewsText(item.summary)}
             </p>
+
+            {extractedFigures.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {extractedFigures.slice(0, 3).map((fig) => (
+                  <span
+                    key={fig}
+                    className="font-body text-[11px] font-bold tabular-nums px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-primary)] border border-[var(--border-subtle)]"
+                  >
+                    {fig}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Right Quick Actions */}

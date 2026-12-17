@@ -1,36 +1,47 @@
 import fs from 'fs';
 import os from 'os';
+import dns from 'dns/promises';
+import net from 'net';
 import crypto from 'crypto';
 import path from 'path';
 import type express from 'express';
 import Parser from 'rss-parser';
-import { INITIAL_NEWS_RIVER } from '../src/data/mockNewsRiver.js';
+import { INITIAL_NEWS_RIVER, isMockNewsItem } from '../src/data/mockNewsRiver.js';
 import {
   NewsItem,
   NewsCategory,
   SourceHealthEntry,
   MarketTickerItem,
+  CustomFeedDefinition,
 } from '../src/types.js';
 import {
   classifyStrictUrgency,
   normalizeCategory,
   NON_ENGLISH_SCRIPT_REGEX,
   isEnglishOnlyItem,
+  getPublisherMeta,
 } from '../src/lib/storyIntelligence.js';
+import {
+  extractDomainFromUrl,
+  normalizeCustomFeedDefinition,
+  MAX_CUSTOM_FEEDS,
+} from '../src/lib/customFeeds.js';
 import { getNewsOutletLogoUrl } from '../src/lib/imageUtils.js';
 import { FREE_RSS_FEEDS, FeedConfig } from './feeds.js';
 
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 
-// Tuned for ultra-fast cold-start sweeps on Vercel Serverless & persistent Node
-export const MAX_RIVER_ITEMS = 1500;
-export const MAX_ITEMS_PER_FEED = 16;
+// High-velocity wire capacity & tiered conditional polling
+export const MAX_RIVER_ITEMS = 6000;
+export const FAST_ITEMS_PER_FEED = 120;
+export const GENERAL_ITEMS_PER_FEED = 120;
 export const FEED_CHUNK_SIZE = 30;
 export const FEED_TIMEOUT_MS = 3800;
-const FAST_TIER_TTL_MS = 2 * 60 * 1000;
-const GENERAL_TIER_TTL_MS = 4 * 60 * 1000;
+const MAX_FEED_BYTES = 2 * 1024 * 1024; // 2 MB cap on fetched XML payloads
+const FAST_TIER_TTL_MS = 45 * 1000;
+const GENERAL_TIER_TTL_MS = 3 * 60 * 1000;
 const BACKGROUND_SYNC_INTERVAL_MS = 45 * 1000;
-const STALE_TRIGGER_MS = 90 * 1000;
+const STALE_TRIGGER_MS = 45 * 1000;
 const PERSIST_DEBOUNCE_MS = 12 * 1000;
 
 const FAST_TIER_CATEGORIES = new Set<NewsCategory>([
@@ -46,7 +57,7 @@ const CACHE_DIR = IS_VERCEL
   ? path.resolve(os.tmpdir(), 'live-wire-cache')
   : path.resolve(process.cwd(), '.cache');
 const CACHE_FILE = path.resolve(CACHE_DIR, 'wire-store.json');
-const MOCK_ITEM_IDS = new Set<string>(INITIAL_NEWS_RIVER.map((item) => item.id));
+const CUSTOM_FEEDS_FILE = path.resolve(CACHE_DIR, 'custom-feeds.json');
 
 const BROWSER_HEADERS = {
   'User-Agent':
@@ -188,7 +199,7 @@ function loadDiskStore(): void {
     if (Array.isArray(parsed.riverItems) && parsed.riverItems.length > 0) {
       const loadedLive = parsed.riverItems
         .filter((item): item is NewsItem => Boolean(item && item.id && item.title))
-        .filter((item) => !MOCK_ITEM_IDS.has(item.id) && isEnglishOnlyItem(item))
+        .filter((item) => !isMockNewsItem(item.id) && isEnglishOnlyItem(item))
         .map((item) => ({
           ...item,
           category: normalizeCategory(item),
@@ -224,7 +235,7 @@ if (riverItems.length === 0) {
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 function persistStoreNow(): void {
-  const realItems = riverItems.filter((item) => !MOCK_ITEM_IDS.has(item.id)).slice(0, MAX_RIVER_ITEMS);
+  const realItems = riverItems.filter((item) => !isMockNewsItem(item.id)).slice(0, MAX_RIVER_ITEMS);
   if (realItems.length === 0) return;
 
   const payload: DiskWireStore = {
@@ -293,9 +304,15 @@ function broadcastNewDispatches(newItems: NewsItem[]): void {
   }
 }
 
-// Tiered per-feed memory cache & live Source Health registry
+// Tiered per-feed memory cache, Conditional HTTP 304 metadata & live Source Health registry
 const feedMemoryCache = new Map<string, { fetchedAt: number; items: NewsItem[] }>();
+const feedConditionalMeta = new Map<
+  string,
+  { etag?: string; lastModified?: string; avgLatencyMs?: number }
+>();
 export const sourceHealthMap = new Map<string, SourceHealthEntry>();
+const BUILTIN_FEED_IDS = new Set<string>(FREE_RSS_FEEDS.map((cfg) => cfg.id));
+const customFeedRegistry = new Map<string, CustomFeedDefinition>();
 
 for (const cfg of FREE_RSS_FEEDS) {
   sourceHealthMap.set(cfg.id, {
@@ -307,10 +324,206 @@ for (const cfg of FREE_RSS_FEEDS) {
     itemCount: 0,
     lastFetchedAt: null,
     isGoogleNews: Boolean(cfg.isGoogleNews),
+    isCustom: false,
   });
 }
 
-function getFeedCacheTtl(category: NewsCategory): number {
+// --- SSRF Protection for User-Supplied Custom Feed URLs ---
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && parts[2] === 0) return true;
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = net.isIP(ip);
+  if (version === 4) {
+    return isPrivateOrReservedIpv4(ip);
+  }
+  if (version === 6) {
+    if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') {
+      return true;
+    }
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+    if (
+      ip.startsWith('fe80') ||
+      ip.startsWith('fe9') ||
+      ip.startsWith('fea') ||
+      ip.startsWith('feb')
+    ) {
+      return true;
+    }
+    if (ip.startsWith('::ffff:')) {
+      const mappedV4 = ip.slice(7);
+      if (net.isIP(mappedV4) === 4) {
+        return isPrivateOrReservedIpv4(mappedV4);
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+function isBlockedHostnameLiteral(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.arpa')
+  ) {
+    return true;
+  }
+  if (net.isIP(host) !== 0) {
+    return isPrivateOrReservedIp(host);
+  }
+  return false;
+}
+
+export type CustomFeedUrlValidationResult =
+  | { valid: true; url: URL }
+  | { valid: false; reason: string };
+
+export async function validateCustomFeedUrl(rawUrl: string): Promise<CustomFeedUrlValidationResult> {
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return { valid: false, reason: 'Feed URL is required.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { valid: false, reason: 'Invalid URL format.' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { valid: false, reason: 'Only http:// and https:// feed URLs are allowed.' };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { valid: false, reason: 'Embedded URL credentials are not allowed.' };
+  }
+
+  const host = parsed.hostname;
+  if (isBlockedHostnameLiteral(host)) {
+    return { valid: false, reason: 'Localhost, private, or internal network URLs are blocked.' };
+  }
+
+  if (net.isIP(host) === 0) {
+    try {
+      const records = await dns.lookup(host, { all: true });
+      if (!records || records.length === 0) {
+        return { valid: false, reason: 'Could not resolve feed hostname.' };
+      }
+      for (const rec of records) {
+        if (isPrivateOrReservedIp(rec.address)) {
+          return { valid: false, reason: 'Feed hostname resolves to a restricted network IP.' };
+        }
+      }
+    } catch {
+      return { valid: false, reason: 'DNS lookup failed for feed hostname.' };
+    }
+  }
+
+  return { valid: true, url: parsed };
+}
+
+function toFeedConfig(def: CustomFeedDefinition): FeedConfig {
+  return {
+    id: `custom-${def.id}`,
+    url: def.url,
+    domain:
+      def.mode === 'gnews_topic'
+        ? 'news.google.com'
+        : extractDomainFromUrl(def.url),
+    category: def.category,
+    subCategory: def.subCategory,
+    defaultSource: def.name,
+    isGoogleNews: def.mode === 'gnews_topic',
+    timeoutMs: 5200,
+    tier: 'fast',
+    isCustom: true,
+  };
+}
+
+function loadCustomFeedsFromDisk(): void {
+  try {
+    if (!fs.existsSync(CUSTOM_FEEDS_FILE)) return;
+    const raw = fs.readFileSync(CUSTOM_FEEDS_FILE, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+
+    for (const entry of parsed.slice(0, MAX_CUSTOM_FEEDS)) {
+      const normalized = normalizeCustomFeedDefinition(entry);
+      if (!normalized) continue;
+      customFeedRegistry.set(normalized.id, normalized);
+      if (normalized.enabled) {
+        const cfg = toFeedConfig(normalized);
+        sourceHealthMap.set(cfg.id, {
+          id: cfg.id,
+          name: cfg.defaultSource,
+          domain: cfg.domain,
+          category: cfg.category,
+          status: 'pending',
+          itemCount: 0,
+          lastFetchedAt: null,
+          isGoogleNews: Boolean(cfg.isGoogleNews),
+          isCustom: true,
+        });
+      }
+    }
+  } catch {
+    // ignore corrupt custom feed store
+  }
+}
+
+loadCustomFeedsFromDisk();
+
+function persistCustomFeedsNow(): void {
+  try {
+    if (!CUSTOM_FEEDS_FILE.startsWith(CACHE_DIR + path.sep)) return;
+    const payload = Array.from(customFeedRegistry.values()).slice(0, MAX_CUSTOM_FEEDS);
+    fs.promises
+      .mkdir(CACHE_DIR, { recursive: true })
+      .then(() => {
+        const tmpFile = `${CUSTOM_FEEDS_FILE}.tmp`;
+        return fs.promises
+          .writeFile(tmpFile, JSON.stringify(payload), 'utf8')
+          .then(() => fs.promises.rename(tmpFile, CUSTOM_FEEDS_FILE));
+      })
+      .catch(() => {});
+  } catch {
+    // ignore filesystem errors
+  }
+}
+
+function getEnabledCustomFeedConfigs(): FeedConfig[] {
+  return Array.from(customFeedRegistry.values())
+    .filter((f) => f.enabled)
+    .map(toFeedConfig);
+}
+
+function getFeedCacheTtl(category: NewsCategory, tier?: 'fast' | 'general'): number {
+  if (tier === 'fast') return FAST_TIER_TTL_MS;
+  if (tier === 'general') return GENERAL_TIER_TTL_MS;
   return FAST_TIER_CATEGORIES.has(category) ? FAST_TIER_TTL_MS : GENERAL_TIER_TTL_MS;
 }
 
@@ -478,17 +691,118 @@ export function formatISTTimestamp(dateInput?: string | Date): string {
   }
 }
 
-async function fetchXmlWithTimeout(url: string, timeoutMs = FEED_TIMEOUT_MS): Promise<{ xml: string; status: number }> {
+interface FetchXmlResult {
+  xml: string;
+  status: number;
+  etag?: string;
+  lastModified?: string;
+}
+
+async function readResponseWithByteCap(response: Response): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    return text.length > MAX_FEED_BYTES ? text.slice(0, MAX_FEED_BYTES) : text;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let receivedBytes = 0;
+  let result = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      receivedBytes += value.byteLength;
+      if (receivedBytes > MAX_FEED_BYTES) {
+        const allowed = value.subarray(
+          0,
+          Math.max(0, value.byteLength - (receivedBytes - MAX_FEED_BYTES))
+        );
+        result += decoder.decode(allowed, { stream: false });
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        break;
+      }
+      result += decoder.decode(value, { stream: true });
+    }
+  }
+  result += decoder.decode();
+  return result;
+}
+
+async function fetchXmlWithTimeout(
+  url: string,
+  timeoutMs = FEED_TIMEOUT_MS,
+  options?: {
+    ifNoneMatch?: string;
+    ifModifiedSince?: string;
+    validateCustomRedirect?: boolean;
+  }
+): Promise<FetchXmlResult> {
+  const headers: Record<string, string> = { ...BROWSER_HEADERS };
+  if (options?.ifNoneMatch) {
+    headers['If-None-Match'] = options.ifNoneMatch;
+  }
+  if (options?.ifModifiedSince) {
+    headers['If-Modified-Since'] = options.ifModifiedSince;
+  }
+
+  if (options?.validateCustomRedirect) {
+    let currentUrl = url;
+    for (let hop = 0; hop <= 4; hop++) {
+      const check = await validateCustomFeedUrl(currentUrl);
+      if (check.valid === false) {
+        throw new Error(check.reason);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(check.url.toString(), {
+          headers,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) {
+            throw new Error('Redirect response missing Location header.');
+          }
+          currentUrl = new URL(location, check.url).toString();
+          continue;
+        }
+        const etag = response.headers.get('etag') || undefined;
+        const lastModified = response.headers.get('last-modified') || undefined;
+        if (response.status === 304) {
+          return { xml: '', status: 304, etag, lastModified };
+        }
+        const xml = await readResponseWithByteCap(response);
+        return { xml, status: response.status, etag, lastModified };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error('Too many redirects while fetching custom feed.');
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
-      headers: BROWSER_HEADERS,
+      headers,
       redirect: 'follow',
       signal: controller.signal,
     });
-    const xml = await response.text();
-    return { xml, status: response.status };
+    const etag = response.headers.get('etag') || undefined;
+    const lastModified = response.headers.get('last-modified') || undefined;
+    if (response.status === 304) {
+      return { xml: '', status: 304, etag, lastModified };
+    }
+    const xml = await readResponseWithByteCap(response);
+    return { xml, status: response.status, etag, lastModified };
   } finally {
     clearTimeout(timer);
   }
@@ -522,14 +836,39 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
   return { sourceName: sourceName || fallbackSource, cleanTitle };
 }
 
-function parseRssItemsToNews(
+export function parseRssItemsToNews(
   rawItems: any[],
-  feedConfig: { category: NewsCategory; subCategory?: string; defaultSource: string; isGoogleNews?: boolean },
-  isGoogleAggregated: boolean
+  feedConfig: {
+    category: NewsCategory;
+    subCategory?: string;
+    defaultSource: string;
+    isGoogleNews?: boolean;
+    isCustom?: boolean;
+  },
+  isGoogleAggregated: boolean,
+  maxItems?: number
 ): NewsItem[] {
   const items: NewsItem[] = [];
+  const tierLimit =
+    typeof maxItems === 'number' && maxItems > 0
+      ? maxItems
+      : FAST_TIER_CATEGORIES.has(feedConfig.category) || feedConfig.isCustom
+      ? FAST_ITEMS_PER_FEED
+      : GENERAL_ITEMS_PER_FEED;
 
-  for (const item of rawItems.slice(0, MAX_ITEMS_PER_FEED)) {
+  // Sort items newest-first BEFORE slicing so feeds not pre-sorted descending never drop latest breaking news
+  const sortedRawItems = [...rawItems].sort((a, b) => {
+    const ta = a?.pubDate || a?.isoDate ? new Date(a.pubDate || a.isoDate).getTime() : 0;
+    const tb = b?.pubDate || b?.isoDate ? new Date(b.pubDate || b.isoDate).getTime() : 0;
+    const validA = Number.isFinite(ta) ? ta : 0;
+    const validB = Number.isFinite(tb) ? tb : 0;
+    return validB - validA;
+  });
+
+  const nowMs = Date.now();
+  const maxFutureMs = nowMs + 10 * 60 * 1000;
+
+  for (const item of sortedRawItems.slice(0, tierLimit)) {
     if (!item.title) continue;
     if (NON_ENGLISH_SCRIPT_REGEX.test(String(item.title))) continue;
 
@@ -570,8 +909,16 @@ function parseRssItemsToNews(
       fullContentText = `${fullContentText.substring(0, 2497).trimEnd()}…`;
     }
 
-    const pubDate = item.pubDate || item.isoDate ? new Date(item.pubDate || item.isoDate) : new Date();
-    const validPubDate = isNaN(pubDate.getTime()) ? new Date() : pubDate;
+    const parsedPub =
+      item.pubDate || item.isoDate ? new Date(item.pubDate || item.isoDate) : new Date(nowMs);
+    const rawPubMs = parsedPub.getTime();
+    // Clamp clock-skewed future timestamps (>10m ahead) so broken feeds cannot pin stale dispatches at the top
+    const validPubDate =
+      !Number.isFinite(rawPubMs) || Number.isNaN(rawPubMs)
+        ? new Date(nowMs)
+        : rawPubMs > maxFutureMs
+        ? new Date(nowMs)
+        : parsedPub;
     const timestamp = formatISTTimestamp(validPubDate);
 
     // Deterministic SHA-256 RSS ID (stable across restarts, bookmarks, and re-syncs)
@@ -626,25 +973,31 @@ function parseRssItemsToNews(
   return items;
 }
 
-function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true): NewsItem[] {
+export function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true): NewsItem[] {
   const validIncoming = incoming.filter((item) => isEnglishOnlyItem(item));
   if (validIncoming.length === 0) return [];
 
   // Purge cold-boot fallback items immediately once real RSS dispatches arrive
   if (isRealRssBatch && !hasLiveRssLoaded) {
-    riverItems = riverItems.filter((item) => !MOCK_ITEM_IDS.has(item.id));
+    riverItems = riverItems.filter((item) => !isMockNewsItem(item.id));
     hasLiveRssLoaded = true;
   }
 
+  const normalizePair = (item: NewsItem): string => {
+    const normTitle = item.title.toLowerCase().replace(/\s+/g, ' ').trim();
+    const canonicalSource = getPublisherMeta(item.source).canonicalKey;
+    return `${normTitle}::${canonicalSource}`;
+  };
+
   const existingIds = new Set(riverItems.map((i) => i.id));
-  const existingTitles = new Set(riverItems.map((i) => i.title.toLowerCase().trim()));
+  const existingTitleSourcePairs = new Set(riverItems.map(normalizePair));
 
   const uniqueNew: NewsItem[] = [];
   for (const item of validIncoming) {
-    const normTitle = item.title.toLowerCase().trim();
-    if (existingIds.has(item.id) || existingTitles.has(normTitle)) continue;
+    const pairKey = normalizePair(item);
+    if (existingIds.has(item.id) || existingTitleSourcePairs.has(pairKey)) continue;
     existingIds.add(item.id);
-    existingTitles.add(normTitle);
+    existingTitleSourcePairs.add(pairKey);
     uniqueNew.push(item);
   }
 
@@ -667,6 +1020,239 @@ function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true): NewsIt
 // Concurrency lock around full RSS sync so manual Sync & SWR checks share the in-flight sweep
 let activeSyncPromise: Promise<number> | null = null;
 
+function recordConditionalAndLatency(
+  feedId: string,
+  latencyMs: number,
+  etag?: string,
+  lastModified?: string
+): void {
+  const prev = feedConditionalMeta.get(feedId);
+  const smoothedLatency =
+    typeof prev?.avgLatencyMs === 'number'
+      ? Math.round(prev.avgLatencyMs * 0.6 + latencyMs * 0.4)
+      : latencyMs;
+  feedConditionalMeta.set(feedId, {
+    etag: etag ?? prev?.etag,
+    lastModified: lastModified ?? prev?.lastModified,
+    avgLatencyMs: smoothedLatency,
+  });
+}
+
+async function fetchSingleFeedConfig(
+  feedConfig: FeedConfig,
+  forceRefresh: boolean,
+  nowMs = Date.now()
+): Promise<NewsItem[]> {
+  const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier);
+  const cached = feedMemoryCache.get(feedConfig.id);
+  if (!forceRefresh && cached && nowMs - cached.fetchedAt < ttlMs) {
+    return cached.items.filter((item) => isEnglishOnlyItem(item));
+  }
+
+  const startTime = Date.now();
+  const effectiveTimeout = feedConfig.timeoutMs || FEED_TIMEOUT_MS;
+  const condMeta = feedConditionalMeta.get(feedConfig.id);
+  let usedFailover = false;
+
+  if (feedConfig.isCustom) {
+    const check = await validateCustomFeedUrl(feedConfig.url);
+    if (check.valid === false) {
+      sourceHealthMap.set(feedConfig.id, {
+        id: feedConfig.id,
+        name: feedConfig.defaultSource,
+        domain: feedConfig.domain,
+        category: feedConfig.category,
+        status: 'error',
+        itemCount: 0,
+        lastFetchedAt: formatISTTimestamp(new Date()),
+        latencyMs: Date.now() - startTime,
+        error: check.reason,
+        isGoogleNews: Boolean(feedConfig.isGoogleNews),
+        isCustom: true,
+      });
+      return [];
+    }
+  }
+
+  const tryParseDirectUrl = async (
+    targetUrl: string,
+    allowConditional: boolean
+  ): Promise<{
+    status: number;
+    items: NewsItem[];
+    etag?: string;
+    lastModified?: string;
+    notModified?: boolean;
+  }> => {
+    const { xml, status, etag, lastModified } = await fetchXmlWithTimeout(
+      targetUrl,
+      effectiveTimeout,
+      {
+        ifNoneMatch: allowConditional ? condMeta?.etag : undefined,
+        ifModifiedSince: allowConditional ? condMeta?.lastModified : undefined,
+        validateCustomRedirect: Boolean(feedConfig.isCustom),
+      }
+    );
+
+    if (status === 304 && cached) {
+      return {
+        status: 304,
+        items: cached.items.filter((it) => isEnglishOnlyItem(it)),
+        etag,
+        lastModified,
+        notModified: true,
+      };
+    }
+
+    if (status >= 400) {
+      return { status, items: [], etag, lastModified };
+    }
+    const feed = await rssParser.parseString(xml);
+    const items = parseRssItemsToNews(
+      feed.items || [],
+      feedConfig,
+      Boolean(feedConfig.isGoogleNews)
+    );
+    return { status, items, etag, lastModified };
+  };
+
+  try {
+    const allowConditional = !forceRefresh && Boolean(cached);
+    let result = await tryParseDirectUrl(feedConfig.url, allowConditional);
+
+    if (feedConfig.fallbackUrl && !result.notModified && (result.status >= 400 || result.items.length === 0)) {
+      try {
+        const fallbackAttempt = await tryParseDirectUrl(feedConfig.fallbackUrl, false);
+        if (fallbackAttempt.status < 400 && fallbackAttempt.items.length > 0) {
+          result = fallbackAttempt;
+        }
+      } catch {
+        // Proceed to failover/error handling below
+      }
+    }
+
+    if (result.notModified && cached) {
+      const latencyMs = Date.now() - startTime;
+      const safeCached = result.items;
+      feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: safeCached });
+      recordConditionalAndLatency(feedConfig.id, latencyMs, result.etag, result.lastModified);
+      sourceHealthMap.set(feedConfig.id, {
+        id: feedConfig.id,
+        name: feedConfig.defaultSource,
+        domain: feedConfig.domain,
+        category: feedConfig.category,
+        status: 'live',
+        itemCount: safeCached.length,
+        lastFetchedAt: formatISTTimestamp(new Date()),
+        latencyMs,
+        isGoogleNews: Boolean(feedConfig.isGoogleNews),
+        isCustom: Boolean(feedConfig.isCustom),
+      });
+      return safeCached;
+    }
+
+    if ((result.status === 403 || result.status === 429) && !feedConfig.isGoogleNews && !feedConfig.isCustom) {
+      usedFailover = true;
+      const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
+        feedConfig.domain
+      )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
+      const failoverRes = await fetchXmlWithTimeout(failoverUrl, effectiveTimeout);
+      if (failoverRes.status >= 400) {
+        throw new Error(`HTTP ${result.status} (failover HTTP ${failoverRes.status})`);
+      }
+      const parsedFailover = await rssParser.parseString(failoverRes.xml);
+      const failoverItems = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
+      const latencyMs = Date.now() - startTime;
+      feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: failoverItems });
+      recordConditionalAndLatency(feedConfig.id, latencyMs);
+      sourceHealthMap.set(feedConfig.id, {
+        id: feedConfig.id,
+        name: feedConfig.defaultSource,
+        domain: feedConfig.domain,
+        category: feedConfig.category,
+        status: 'failover',
+        itemCount: failoverItems.length,
+        lastFetchedAt: formatISTTimestamp(new Date()),
+        latencyMs,
+        isGoogleNews: true,
+        isCustom: Boolean(feedConfig.isCustom),
+      });
+      return failoverItems;
+    }
+
+    if (result.status >= 400) {
+      throw new Error(`HTTP ${result.status}`);
+    }
+
+    const latencyMs = Date.now() - startTime;
+    feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: result.items });
+    recordConditionalAndLatency(feedConfig.id, latencyMs, result.etag, result.lastModified);
+    sourceHealthMap.set(feedConfig.id, {
+      id: feedConfig.id,
+      name: feedConfig.defaultSource,
+      domain: feedConfig.domain,
+      category: feedConfig.category,
+      status: 'live',
+      itemCount: result.items.length,
+      lastFetchedAt: formatISTTimestamp(new Date()),
+      latencyMs,
+      isGoogleNews: Boolean(feedConfig.isGoogleNews),
+      isCustom: Boolean(feedConfig.isCustom),
+    });
+    return result.items;
+  } catch (err: any) {
+    const msg = err?.message || 'Feed timeout or parse failure';
+    if (!usedFailover && !feedConfig.isGoogleNews && !feedConfig.isCustom && /\b(403|429)\b/.test(msg)) {
+      try {
+        const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
+          feedConfig.domain
+        )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
+        const failoverRes = await fetchXmlWithTimeout(failoverUrl, effectiveTimeout);
+        if (failoverRes.status < 400) {
+          const parsedFailover = await rssParser.parseString(failoverRes.xml);
+          const items = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
+          const latencyMs = Date.now() - startTime;
+          feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items });
+          recordConditionalAndLatency(feedConfig.id, latencyMs);
+          sourceHealthMap.set(feedConfig.id, {
+            id: feedConfig.id,
+            name: feedConfig.defaultSource,
+            domain: feedConfig.domain,
+            category: feedConfig.category,
+            status: 'failover',
+            itemCount: items.length,
+            lastFetchedAt: formatISTTimestamp(new Date()),
+            latencyMs,
+            isGoogleNews: true,
+            isCustom: Boolean(feedConfig.isCustom),
+          });
+          return items;
+        }
+      } catch {
+        // Proceed to error status below
+      }
+    }
+
+    const safeCached = (cached?.items || []).filter((item) => isEnglishOnlyItem(item));
+    const latencyMs = Date.now() - startTime;
+    recordConditionalAndLatency(feedConfig.id, latencyMs);
+    sourceHealthMap.set(feedConfig.id, {
+      id: feedConfig.id,
+      name: feedConfig.defaultSource,
+      domain: feedConfig.domain,
+      category: feedConfig.category,
+      status: 'error',
+      itemCount: safeCached.length,
+      lastFetchedAt: formatISTTimestamp(new Date()),
+      latencyMs,
+      error: msg.slice(0, 90),
+      isGoogleNews: Boolean(feedConfig.isGoogleNews),
+      isCustom: Boolean(feedConfig.isCustom),
+    });
+    return safeCached;
+  }
+}
+
 async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<number> {
   const nowMs = Date.now();
   if (forceRefresh) {
@@ -674,137 +1260,20 @@ async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<numb
     riverItems = riverItems.filter((item) => isEnglishOnlyItem(item));
   }
 
-  const fetchSingleFeed = async (feedConfig: FeedConfig): Promise<NewsItem[]> => {
-    const ttlMs = getFeedCacheTtl(feedConfig.category);
-    const cached = feedMemoryCache.get(feedConfig.id);
-    if (!forceRefresh && cached && nowMs - cached.fetchedAt < ttlMs) {
-      return cached.items.filter((item) => isEnglishOnlyItem(item));
-    }
+  // Merge built-in feeds + enabled custom user wires, ordered fastest-first so slow feeds never stall early chunks
+  const allActiveFeeds = [...FREE_RSS_FEEDS, ...getEnabledCustomFeedConfigs()].sort((a, b) => {
+    const la = feedConditionalMeta.get(a.id)?.avgLatencyMs ?? a.timeoutMs ?? FEED_TIMEOUT_MS;
+    const lb = feedConditionalMeta.get(b.id)?.avgLatencyMs ?? b.timeoutMs ?? FEED_TIMEOUT_MS;
+    return la - lb;
+  });
 
-    const startTime = Date.now();
-    let usedFailover = false;
-
-    const tryParseDirectUrl = async (targetUrl: string): Promise<{ status: number; items: NewsItem[] }> => {
-      const { xml, status } = await fetchXmlWithTimeout(targetUrl, FEED_TIMEOUT_MS);
-      if (status >= 400) {
-        return { status, items: [] };
-      }
-      const feed = await rssParser.parseString(xml);
-      const items = parseRssItemsToNews(feed.items || [], feedConfig, Boolean(feedConfig.isGoogleNews));
-      return { status, items };
-    };
-
-    try {
-      let { status, items } = await tryParseDirectUrl(feedConfig.url);
-
-      if (feedConfig.fallbackUrl && (status >= 400 || items.length === 0)) {
-        try {
-          const fallbackAttempt = await tryParseDirectUrl(feedConfig.fallbackUrl);
-          if (fallbackAttempt.status < 400 && fallbackAttempt.items.length > 0) {
-            status = fallbackAttempt.status;
-            items = fallbackAttempt.items;
-          }
-        } catch {
-          // Proceed to failover/error handling below
-        }
-      }
-
-      if ((status === 403 || status === 429) && !feedConfig.isGoogleNews) {
-        usedFailover = true;
-        const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
-          feedConfig.domain
-        )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
-        const failoverRes = await fetchXmlWithTimeout(failoverUrl, FEED_TIMEOUT_MS);
-        if (failoverRes.status >= 400) {
-          throw new Error(`HTTP ${status} (failover HTTP ${failoverRes.status})`);
-        }
-        const parsedFailover = await rssParser.parseString(failoverRes.xml);
-        const failoverItems = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
-        feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: failoverItems });
-        sourceHealthMap.set(feedConfig.id, {
-          id: feedConfig.id,
-          name: feedConfig.defaultSource,
-          domain: feedConfig.domain,
-          category: feedConfig.category,
-          status: 'failover',
-          itemCount: failoverItems.length,
-          lastFetchedAt: formatISTTimestamp(new Date()),
-          latencyMs: Date.now() - startTime,
-          isGoogleNews: true,
-        });
-        return failoverItems;
-      }
-
-      if (status >= 400) {
-        throw new Error(`HTTP ${status}`);
-      }
-
-      feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items });
-      sourceHealthMap.set(feedConfig.id, {
-        id: feedConfig.id,
-        name: feedConfig.defaultSource,
-        domain: feedConfig.domain,
-        category: feedConfig.category,
-        status: 'live',
-        itemCount: items.length,
-        lastFetchedAt: formatISTTimestamp(new Date()),
-        latencyMs: Date.now() - startTime,
-        isGoogleNews: Boolean(feedConfig.isGoogleNews),
-      });
-      return items;
-    } catch (err: any) {
-      const msg = err?.message || 'Feed timeout or parse failure';
-      if (!usedFailover && !feedConfig.isGoogleNews && /\b(403|429)\b/.test(msg)) {
-        try {
-          const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
-            feedConfig.domain
-          )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
-          const failoverRes = await fetchXmlWithTimeout(failoverUrl, FEED_TIMEOUT_MS);
-          if (failoverRes.status < 400) {
-            const parsedFailover = await rssParser.parseString(failoverRes.xml);
-            const items = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
-            feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items });
-            sourceHealthMap.set(feedConfig.id, {
-              id: feedConfig.id,
-              name: feedConfig.defaultSource,
-              domain: feedConfig.domain,
-              category: feedConfig.category,
-              status: 'failover',
-              itemCount: items.length,
-              lastFetchedAt: formatISTTimestamp(new Date()),
-              latencyMs: Date.now() - startTime,
-              isGoogleNews: true,
-            });
-            return items;
-          }
-        } catch {
-          // Proceed to error status below
-        }
-      }
-
-      const safeCached = (cached?.items || []).filter((item) => isEnglishOnlyItem(item));
-      sourceHealthMap.set(feedConfig.id, {
-        id: feedConfig.id,
-        name: feedConfig.defaultSource,
-        domain: feedConfig.domain,
-        category: feedConfig.category,
-        status: 'error',
-        itemCount: safeCached.length,
-        lastFetchedAt: formatISTTimestamp(new Date()),
-        latencyMs: Date.now() - startTime,
-        error: msg.slice(0, 90),
-        isGoogleNews: Boolean(feedConfig.isGoogleNews),
-      });
-      return safeCached;
-    }
-  };
-
-  // Process feeds in fast concurrency batches of 30 (~4-5s total cold sweep across 89 feeds)
   const allFetchedItems: NewsItem[] = [];
 
-  for (let i = 0; i < FREE_RSS_FEEDS.length; i += FEED_CHUNK_SIZE) {
-    const chunk = FREE_RSS_FEEDS.slice(i, i + FEED_CHUNK_SIZE);
-    const settled = await Promise.allSettled(chunk.map(fetchSingleFeed));
+  for (let i = 0; i < allActiveFeeds.length; i += FEED_CHUNK_SIZE) {
+    const chunk = allActiveFeeds.slice(i, i + FEED_CHUNK_SIZE);
+    const settled = await Promise.allSettled(
+      chunk.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs))
+    );
     const chunkItems: NewsItem[] = [];
     for (const res of settled) {
       if (res.status === 'fulfilled' && Array.isArray(res.value)) {
@@ -902,7 +1371,8 @@ export async function handleGoogleNewsSearch(query: string, category?: string) {
   const parsedItems = parseRssItemsToNews(
     feed.items || [],
     { category: defaultCat, defaultSource: 'Google News', isGoogleNews: true },
-    true
+    true,
+    FAST_ITEMS_PER_FEED
   );
 
   const uniqueNew = mergeIncomingItems(parsedItems, true);
@@ -915,6 +1385,391 @@ export async function handleGoogleNewsSearch(query: string, category?: string) {
       fetchedCount: parsedItems.length,
       addedCount: uniqueNew.length,
       items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+      lastSyncTime,
+    },
+  };
+}
+
+const VALID_PUBLIC_DOMAIN_REGEX =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+export async function handlePublisherDeepPull(sourceNameRaw: unknown, domainRaw?: unknown) {
+  const sourceName =
+    typeof sourceNameRaw === 'string' ? sourceNameRaw.trim().slice(0, 80) : '';
+  const cleanedDomainInput =
+    typeof domainRaw === 'string'
+      ? domainRaw
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .replace(/^www\./i, '')
+          .slice(0, 120)
+      : '';
+
+  if (cleanedDomainInput && !VALID_PUBLIC_DOMAIN_REGEX.test(cleanedDomainInput)) {
+    return {
+      status: 400,
+      body: { success: false, error: 'Invalid publisher domain format.' },
+    };
+  }
+
+  if (cleanedDomainInput) {
+    const domainCheck = await validateCustomFeedUrl(`https://${cleanedDomainInput}`);
+    if (domainCheck.valid === false) {
+      return {
+        status: 400,
+        body: { success: false, error: domainCheck.reason },
+      };
+    }
+  }
+
+  if (!sourceName && !cleanedDomainInput) {
+    return {
+      status: 400,
+      body: { success: false, error: 'sourceName or domain is required.' },
+    };
+  }
+
+  const targetCanonical = sourceName ? getPublisherMeta(sourceName).canonicalKey : '';
+  const targetLower = sourceName.toLowerCase();
+  const allConfiguredFeeds = [...FREE_RSS_FEEDS, ...getEnabledCustomFeedConfigs()];
+
+  const matchingFeeds = allConfiguredFeeds.filter((cfg) => {
+    const cfgLower = cfg.defaultSource.toLowerCase();
+    const cfgCanonical = getPublisherMeta(cfg.defaultSource).canonicalKey;
+    const cfgDomain = cfg.domain.toLowerCase().replace(/^www\./i, '');
+    if (targetLower && cfgLower === targetLower) return true;
+    if (targetCanonical && cfgCanonical === targetCanonical) return true;
+    if (cleanedDomainInput && cfgDomain === cleanedDomainInput) return true;
+    return false;
+  });
+
+  let resolvedDomain =
+    cleanedDomainInput && cleanedDomainInput !== 'news.google.com' && cleanedDomainInput !== 'custom-wire'
+      ? cleanedDomainInput
+      : '';
+
+  if (!resolvedDomain) {
+    const domainFeed = matchingFeeds.find(
+      (f) => f.domain && f.domain !== 'news.google.com' && f.domain !== 'custom-wire'
+    );
+    if (domainFeed) {
+      resolvedDomain = domainFeed.domain.toLowerCase().replace(/^www\./i, '');
+    }
+  }
+
+  if (resolvedDomain && VALID_PUBLIC_DOMAIN_REGEX.test(resolvedDomain)) {
+    const domainCheck = await validateCustomFeedUrl(`https://${resolvedDomain}`);
+    if (domainCheck.valid === false) {
+      resolvedDomain = '';
+    }
+  } else {
+    resolvedDomain = '';
+  }
+
+  if (matchingFeeds.length === 0 && !resolvedDomain && !sourceName) {
+    return {
+      status: 404,
+      body: { success: false, error: 'No matching feeds or domain found for publisher.' },
+    };
+  }
+
+  const nowMs = Date.now();
+  const inferredCategory: NewsCategory = matchingFeeds[0]?.category || 'india';
+  const displaySourceName = sourceName || matchingFeeds[0]?.defaultSource || resolvedDomain;
+  const tasks: Promise<NewsItem[]>[] = [];
+
+  for (const cfg of matchingFeeds) {
+    tasks.push(fetchSingleFeedConfig(cfg, true, nowMs).catch(() => []));
+  }
+
+  if (resolvedDomain) {
+    const siteWindows: ('24h' | '3h')[] = ['24h', '3h'];
+    for (const win of siteWindows) {
+      const gUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
+        resolvedDomain
+      )}+when:${win}&hl=en-IN&gl=IN&ceid=IN:en`;
+      tasks.push(
+        (async () => {
+          try {
+            const { xml, status } = await fetchXmlWithTimeout(gUrl, 5500);
+            if (status >= 400 || !xml) return [];
+            const parsed = await rssParser.parseString(xml);
+            return parseRssItemsToNews(
+              parsed.items || [],
+              {
+                category: inferredCategory,
+                defaultSource: displaySourceName,
+                isGoogleNews: true,
+              },
+              true,
+              100
+            );
+          } catch {
+            return [];
+          }
+        })()
+      );
+    }
+  } else if (sourceName) {
+    const fallbackQueryUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+      `"${sourceName}" when:24h`
+    )}&hl=en-IN&gl=IN&ceid=IN:en`;
+    tasks.push(
+      (async () => {
+        try {
+          const { xml, status } = await fetchXmlWithTimeout(fallbackQueryUrl, 5500);
+          if (status >= 400 || !xml) return [];
+          const parsed = await rssParser.parseString(xml);
+          return parseRssItemsToNews(
+            parsed.items || [],
+            {
+              category: inferredCategory,
+              defaultSource: displaySourceName,
+              isGoogleNews: true,
+            },
+            true,
+            100
+          );
+        } catch {
+          return [];
+        }
+      })()
+    );
+  }
+
+  const settled = await Promise.allSettled(tasks);
+  const pulledById = new Map<string, NewsItem>();
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+      for (const item of res.value) {
+        if (item && item.id && isEnglishOnlyItem(item)) {
+          pulledById.set(item.id, item);
+        }
+      }
+    }
+  }
+
+  const fetchedItems = Array.from(pulledById.values()).sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  );
+  const uniqueNew = mergeIncomingItems(fetchedItems, true);
+
+  const matchesTargetPublisher = (item: NewsItem): boolean => {
+    const lower = (item.source || '').trim().toLowerCase();
+    const canonical = getPublisherMeta(item.source).canonicalKey;
+    if (targetLower && lower === targetLower) return true;
+    if (targetCanonical && canonical === targetCanonical) return true;
+    if (resolvedDomain && item.url) {
+      try {
+        const host = new URL(item.url).hostname.replace(/^www\./i, '').toLowerCase();
+        if (host === resolvedDomain || host.endsWith(`.${resolvedDomain}`)) return true;
+      } catch {
+        // ignore URL parse error
+      }
+    }
+    return false;
+  };
+
+  const responseItemsMap = new Map<string, NewsItem>();
+  for (const it of fetchedItems) {
+    responseItemsMap.set(it.id, it);
+  }
+  for (const it of riverItems) {
+    if (isEnglishOnlyItem(it) && matchesTargetPublisher(it)) {
+      responseItemsMap.set(it.id, it);
+    }
+  }
+
+  const sourceMatchedItems = Array.from(responseItemsMap.values()).sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  );
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      source: displaySourceName,
+      resolvedDomain: resolvedDomain || null,
+      fetchedCount: fetchedItems.length,
+      addedCount: uniqueNew.length,
+      totalForSource: sourceMatchedItems.length,
+      items: sourceMatchedItems,
+      sourceHealth: Array.from(sourceHealthMap.values()),
+      lastSyncTime,
+    },
+  };
+}
+
+export async function validateSingleCustomFeed(rawFeed: unknown) {
+  const normalized = normalizeCustomFeedDefinition(rawFeed);
+  if (!normalized) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        error: 'Valid wire name, feed mode, and URL or topic query are required.',
+      },
+    };
+  }
+
+  const validation = await validateCustomFeedUrl(normalized.url);
+  if (validation.valid === false) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        error: validation.reason,
+      },
+    };
+  }
+
+  const cfg = toFeedConfig({ ...normalized, enabled: true });
+  const startTime = Date.now();
+  try {
+    const { xml, status, etag, lastModified } = await fetchXmlWithTimeout(
+      validation.url.toString(),
+      5800,
+      { validateCustomRedirect: true }
+    );
+    if (status >= 400) {
+      return {
+        status: 422,
+        body: {
+          success: false,
+          error: `Target feed returned HTTP ${status}. Check URL or try Google News Topic Wire mode.`,
+        },
+      };
+    }
+
+    const parsedFeed = await rssParser.parseString(xml);
+    const parsedItems = parseRssItemsToNews(
+      parsedFeed.items || [],
+      cfg,
+      Boolean(cfg.isGoogleNews),
+      FAST_ITEMS_PER_FEED
+    );
+
+    const latencyMs = Date.now() - startTime;
+    const verifiedDef: CustomFeedDefinition = {
+      ...normalized,
+      enabled: true,
+      url: validation.url.toString(),
+    };
+
+    customFeedRegistry.set(verifiedDef.id, verifiedDef);
+    persistCustomFeedsNow();
+
+    feedMemoryCache.set(cfg.id, { fetchedAt: Date.now(), items: parsedItems });
+    recordConditionalAndLatency(cfg.id, latencyMs, etag, lastModified);
+    sourceHealthMap.set(cfg.id, {
+      id: cfg.id,
+      name: verifiedDef.name,
+      domain: cfg.domain,
+      category: verifiedDef.category,
+      status: 'live',
+      itemCount: parsedItems.length,
+      lastFetchedAt: formatISTTimestamp(new Date()),
+      latencyMs,
+      isGoogleNews: Boolean(cfg.isGoogleNews),
+      isCustom: true,
+    });
+
+    if (parsedItems.length > 0) {
+      mergeIncomingItems(parsedItems, true);
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        feed: verifiedDef,
+        itemCount: parsedItems.length,
+        sampleTitle: parsedItems[0]?.title || null,
+        resolvedSourceName: parsedItems[0]?.source || verifiedDef.name,
+        items: parsedItems,
+        sourceHealth: Array.from(sourceHealthMap.values()),
+        lastSyncTime,
+      },
+    };
+  } catch (err: any) {
+    return {
+      status: 422,
+      body: {
+        success: false,
+        error: err?.message || 'Unable to parse valid RSS or Atom items from target URL.',
+      },
+    };
+  }
+}
+
+export async function syncCustomFeeds(rawFeeds: unknown, forceRefresh = false) {
+  if (!Array.isArray(rawFeeds)) {
+    return {
+      status: 400,
+      body: { success: false, error: 'Expected feeds array.' },
+    };
+  }
+
+  const normalizedList = rawFeeds
+    .slice(0, MAX_CUSTOM_FEEDS)
+    .map(normalizeCustomFeedDefinition)
+    .filter((f): f is CustomFeedDefinition => Boolean(f));
+
+  const nextIds = new Set(normalizedList.map((f) => f.id));
+
+  // Prune removed or disabled custom feeds from registry, caches, and sourceHealthMap
+  for (const existingId of Array.from(customFeedRegistry.keys())) {
+    if (!nextIds.has(existingId)) {
+      customFeedRegistry.delete(existingId);
+      const cfgId = `custom-${existingId}`;
+      if (!BUILTIN_FEED_IDS.has(cfgId)) {
+        feedMemoryCache.delete(cfgId);
+        feedConditionalMeta.delete(cfgId);
+        sourceHealthMap.delete(cfgId);
+      }
+    }
+  }
+
+  for (const def of normalizedList) {
+    customFeedRegistry.set(def.id, def);
+    const cfgId = `custom-${def.id}`;
+    if (!def.enabled && !BUILTIN_FEED_IDS.has(cfgId)) {
+      feedMemoryCache.delete(cfgId);
+      sourceHealthMap.delete(cfgId);
+    }
+  }
+  persistCustomFeedsNow();
+
+  const enabledConfigs = normalizedList.filter((f) => f.enabled).map(toFeedConfig);
+  const nowMs = Date.now();
+  const fetchedItems: NewsItem[] = [];
+
+  if (enabledConfigs.length > 0) {
+    const settled = await Promise.allSettled(
+      enabledConfigs.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs))
+    );
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+        fetchedItems.push(...res.value);
+      }
+    }
+  }
+
+  fetchedItems.sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  );
+  const uniqueNew = mergeIncomingItems(fetchedItems, true);
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      fetchedCount: fetchedItems.length,
+      addedCount: uniqueNew.length,
+      items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+      sourceHealth: Array.from(sourceHealthMap.values()),
       lastSyncTime,
     },
   };

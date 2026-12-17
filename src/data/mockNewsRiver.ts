@@ -371,3 +371,11 @@ Team principals noted that simulator correlation looks promising, with driver fe
     location: 'Silverstone, UK'
   }
 ];
+
+export const MOCK_NEWS_IDS = new Set<string>(INITIAL_NEWS_RIVER.map((item) => item.id));
+
+export function isMockNewsItem(id?: string | null): boolean {
+  if (!id) return false;
+  return MOCK_NEWS_IDS.has(id) || id.startsWith('mock-');
+}
+

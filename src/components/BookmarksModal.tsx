@@ -21,7 +21,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
 }) => {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 overflow-y-auto overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label="Saved Dispatches"
@@ -51,7 +51,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
         </div>
 
         {/* List */}
-        <div className="p-4 overflow-y-auto space-y-2.5 text-xs sm:text-sm">
+        <div className="p-4 overflow-y-auto overscroll-y-contain space-y-2.5 text-xs sm:text-sm">
           {items.length === 0 ? (
             <div className="py-12 text-center text-[var(--text-muted)] space-y-2">
               <BookmarkCheck className="w-7 h-7 mx-auto opacity-60" />

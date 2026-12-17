@@ -2,7 +2,7 @@
 <html lang="en" class="dark" data-theme="obsidian" data-mode="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NEWS WIRE — LIVE WIRE Executive News Terminal</title>
     <meta
       name="description"
@@ -16,7 +16,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
-    <meta name="theme-color" content="#09090B" />
+    <meta name="theme-color" content="#070A12" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -28,6 +28,13 @@
     />
     <script>
       (function () {
+        var canvasColors = {
+          obsidian: { dark: '#070A12', light: '#F3F5F9' },
+          amber_desk: { dark: '#080705', light: '#F9F5EC' },
+          emerald_floor: { dark: '#050C0A', light: '#F0F6F3' },
+          nordic_slate: { dark: '#090E14', light: '#ECF2F7' },
+          crimson_press: { dark: '#0D090A', light: '#F9F6F4' },
+        };
         try {
           var validThemes = ['obsidian', 'amber_desk', 'emerald_floor', 'nordic_slate', 'crimson_press'];
           var t = localStorage.getItem('live_wire_theme_id_v1');
@@ -41,6 +48,10 @@
             root.classList.add('dark');
           } else {
             root.classList.remove('dark');
+          }
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta && canvasColors[theme]) {
+            meta.setAttribute('content', canvasColors[theme][mode]);
           }
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'obsidian');

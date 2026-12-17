@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { NewsItem } from '../types';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { NewsItem, ExtractedArticlePayload } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText, cleanFullContent } from '../lib/stringUtils';
 import {
@@ -24,7 +24,45 @@ import {
   ShieldCheck,
   Clock,
   Tag,
+  Zap,
+  FileSearch,
+  RefreshCw,
+  History,
 } from 'lucide-react';
+
+const AUTO_EXTRACT_STORAGE_KEY = 'live_wire_auto_extract_v1';
+const CLIENT_EXTRACT_CACHE_MAX = 150;
+const CLIENT_EXTRACT_CACHE = new Map<string, ExtractedArticlePayload>();
+
+function cacheExtractedClient(url: string, payload: ExtractedArticlePayload): void {
+  if (CLIENT_EXTRACT_CACHE.has(url)) {
+    CLIENT_EXTRACT_CACHE.delete(url);
+  } else if (CLIENT_EXTRACT_CACHE.size >= CLIENT_EXTRACT_CACHE_MAX) {
+    const oldest = CLIENT_EXTRACT_CACHE.keys().next().value;
+    if (oldest) CLIENT_EXTRACT_CACHE.delete(oldest);
+  }
+  CLIENT_EXTRACT_CACHE.set(url, payload);
+}
+
+function isExtractableArticleUrl(rawUrl?: string): boolean {
+  if (!rawUrl || rawUrl === '#') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'google.com' ||
+      host === 'www.google.com' ||
+      host === 'news.google.com' ||
+      host.endsWith('.google.com')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface ArticleReaderModalProps {
   item: NewsItem | null;
@@ -42,22 +80,93 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   onSelectRelatedStory,
 }) => {
   const [activeTab, setActiveTab] = useState<'brief' | 'sources'>('brief');
+  const [sourceSortOrder, setSourceSortOrder] = useState<'evolution' | 'latest'>('evolution');
   const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [extractedArticle, setExtractedArticle] = useState<ExtractedArticlePayload | null>(null);
+  const [isExtracting, setIsExtracting] = useState<boolean>(false);
+  const [autoExtractEnabled, setAutoExtractEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_EXTRACT_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const activeExtractUrlRef = useRef<string>('');
 
   const cleanTitle = item ? sanitizeNewsText(item.title) : '';
-  const cleanSummary = item ? sanitizeNewsText(item.summary) : '';
   const cleanedFullText = item ? cleanFullContent(item.fullContent || item.summary) : '';
 
   const directWebpageUrl = item
     ? getSafeExternalUrl(item.url, cleanTitle, item.source)
     : '';
+  const canExtract = Boolean(item && isExtractableArticleUrl(item.url));
 
   const deterministicBrief = useMemo(() => {
     if (!item) return null;
     return buildDeterministicBrief(item, allRiverItems);
   }, [item, allRiverItems]);
+
+  const handleToggleAutoExtract = useCallback(() => {
+    setAutoExtractEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AUTO_EXTRACT_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleExtractArticle = useCallback(async () => {
+    const rawUrl = item?.url?.trim();
+    if (!rawUrl || !isExtractableArticleUrl(rawUrl)) return;
+
+    const cached = CLIENT_EXTRACT_CACHE.get(rawUrl);
+    if (cached) {
+      setExtractedArticle(cached);
+      return;
+    }
+
+    activeExtractUrlRef.current = rawUrl;
+    setIsExtracting(true);
+    try {
+      const res = await fetch(`/api/article/extract?url=${encodeURIComponent(rawUrl)}`);
+      const payload = (await res.json()) as ExtractedArticlePayload;
+      if (payload && payload.success) {
+        cacheExtractedClient(rawUrl, payload);
+        if (activeExtractUrlRef.current === rawUrl) {
+          setExtractedArticle(payload);
+        }
+      } else if (activeExtractUrlRef.current === rawUrl) {
+        setExtractedArticle({
+          success: true,
+          url: rawUrl,
+          paragraphs: [],
+          wordCount: 0,
+          readTimeMinutes: 1,
+          isPartialOrPaywalled: true,
+        });
+      }
+    } catch {
+      if (activeExtractUrlRef.current === rawUrl) {
+        setExtractedArticle({
+          success: true,
+          url: rawUrl,
+          paragraphs: [],
+          wordCount: 0,
+          readTimeMinutes: 1,
+          isPartialOrPaywalled: true,
+        });
+      }
+    } finally {
+      if (activeExtractUrlRef.current === rawUrl) {
+        setIsExtracting(false);
+      }
+    }
+  }, [item?.url]);
 
   useEffect(() => {
     const unsubscribe = speechController.subscribe((snap) => {
@@ -83,7 +192,42 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     if (!item) return;
     setActiveTab('brief');
     speechController.stop('reader');
-  }, [item?.id]);
+    const rawUrl = item.url?.trim() || '';
+    activeExtractUrlRef.current = rawUrl;
+    setIsExtracting(false);
+
+    if (rawUrl && CLIENT_EXTRACT_CACHE.has(rawUrl)) {
+      setExtractedArticle(CLIENT_EXTRACT_CACHE.get(rawUrl) || null);
+    } else {
+      setExtractedArticle(null);
+      if (autoExtractEnabled && isExtractableArticleUrl(rawUrl)) {
+        void handleExtractArticle();
+      }
+    }
+  }, [item?.id, item?.url, autoExtractEnabled, handleExtractArticle]);
+
+  useEffect(() => {
+    if (!item || !canExtract) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName?.toUpperCase();
+      if (
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        void handleExtractArticle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [item, canExtract, handleExtractArticle]);
 
   if (!item || !deterministicBrief) return null;
 
@@ -91,7 +235,23 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const clusteredSources = item.clusteredSources || [];
   const totalSources = 1 + clusteredSources.length;
 
-  const chronologicalMatrix = [
+  const formatElapsedTag = (mins: number) => {
+    if (mins <= 0) return 'T+0m';
+    if (mins < 60) return `T+${mins}m`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `T+${h}h ${m}m` : `T+${h}h`;
+  };
+
+  const formatStepLabel = (mins: number) => {
+    if (mins <= 0) return 'SAME MIN';
+    if (mins < 60) return `+${mins}m`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `+${h}h ${m}m` : `+${h}h`;
+  };
+
+  const rawMatrixEntries = [
     {
       id: item.id,
       source: item.source,
@@ -112,13 +272,62 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       isGoogleNews: src.isGoogleNews,
       isPrimary: false,
     })),
-  ].sort(
+  ];
+
+  const chronologicalMatrix = [...rawMatrixEntries].sort(
     (a, b) =>
       (new Date(b.publishedAt).getTime() || 0) -
       (new Date(a.publishedAt).getTime() || 0)
   );
 
+  const evolutionTimeline = useMemo(() => {
+    if (totalSources < 3) {
+      return { entries: [], spanLabel: '' };
+    }
+    const asc = [...rawMatrixEntries].sort(
+      (a, b) =>
+        (new Date(a.publishedAt).getTime() || 0) -
+        (new Date(b.publishedAt).getTime() || 0)
+    );
+    const originTs = new Date(asc[0]?.publishedAt || 0).getTime() || 0;
+    const latestTs = new Date(asc[asc.length - 1]?.publishedAt || 0).getTime() || originTs;
+    const totalSpanMin = Math.max(0, Math.round((latestTs - originTs) / 60000));
+    const spanLabel =
+      totalSpanMin < 1
+        ? `${totalSources} wires within 1 min`
+        : totalSpanMin < 60
+        ? `${totalSources} wires across ${totalSpanMin} ${totalSpanMin === 1 ? 'min' : 'mins'}`
+        : `${totalSources} wires across ${Math.floor(totalSpanMin / 60)}h ${totalSpanMin % 60}m`;
+
+    const entries = asc.map((entry, idx) => {
+      const currTs = new Date(entry.publishedAt).getTime() || originTs;
+      const prevTs = idx > 0 ? new Date(asc[idx - 1].publishedAt).getTime() || originTs : currTs;
+      const deltaFromOriginMin = Math.max(0, Math.round((currTs - originTs) / 60000));
+      const deltaFromPrevMin = Math.max(0, Math.round((currTs - prevTs) / 60000));
+      return {
+        ...entry,
+        isOrigin: idx === 0,
+        isLatest: idx === asc.length - 1,
+        deltaFromOriginMin,
+        deltaFromPrevMin,
+        elapsedTag: formatElapsedTag(deltaFromOriginMin),
+        stepLabel: idx === 0 ? 'ORIGIN WIRE · T+0m' : formatStepLabel(deltaFromPrevMin),
+      };
+    });
+
+    return { entries, spanLabel };
+  }, [rawMatrixEntries, totalSources]);
+
+  const hasFullExtractedBody = Boolean(
+    extractedArticle &&
+      !extractedArticle.isPartialOrPaywalled &&
+      extractedArticle.paragraphs.length >= 2
+  );
+
   const getReaderSpeechText = () => {
+    if (extractedArticle && extractedArticle.paragraphs.length >= 2) {
+      return `${cleanTitle}. From ${item.source}. ${extractedArticle.paragraphs.join(' ')}`;
+    }
     return `${cleanTitle}. From ${item.source}. ${deterministicBrief.leadDispatch} ${deterministicBrief.corroboration.summary}`;
   };
 
@@ -169,7 +378,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       <aside
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
-        className="fixed inset-y-0 right-0 z-50 h-[100dvh] w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col theme-surface"
+        className="fixed inset-y-0 right-0 z-50 h-[100dvh] w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col pwa-safe-drawer theme-surface"
         style={{ boxShadow: 'var(--shadow-elevated)' }}
       >
         {/* Top Drawer Bar */}
@@ -207,6 +416,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-urgent)] bg-[var(--accent-urgent-soft)] border border-[var(--accent-urgent-border)]">
                 <Flame className="w-3 h-3" />
                 FLASH
+              </span>
+            )}
+
+            {item.isSurge && (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-warning)] bg-[var(--accent-warning-soft)] border border-[var(--accent-warning-border)]">
+                <Zap className="w-3 h-3" />
+                SURGE · {item.velocityWiresCount || totalSources}W/{item.surgeWindowMinutes || 1}m
               </span>
             )}
           </div>
@@ -315,7 +531,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+        <div className="p-5 overflow-y-auto overscroll-y-contain flex-1 space-y-5">
           {activeTab === 'brief' ? (
             <>
               {/* Headline */}
@@ -422,25 +638,174 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                       <span className="font-display text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                         REGION: {deterministicBrief.deskClassification.locationLabel}
                       </span>
+                      {(item.signalTags || []).map((sig) => (
+                        <span
+                          key={sig}
+                          className="font-display text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--accent-primary-soft)] border border-[var(--accent-primary-border)] text-[var(--accent-primary)]"
+                        >
+                          {sig}
+                        </span>
+                      ))}
+                      {(item.extractedFigures || []).map((fig) => (
+                        <span
+                          key={fig}
+                          className="font-body text-[11px] font-bold tabular-nums px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--accent-primary)]"
+                        >
+                          {fig}
+                        </span>
+                      ))}
                     </div>
                   </div>
                 </div>
               </section>
 
-              {/* RSS Dispatch Full Available Text */}
-              <section className="space-y-2.5">
-                <h3 className="font-display text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>FULL WIRE DISPATCH</span>
-                </h3>
-                <div className="space-y-3 font-body text-xs sm:text-[13.5px] font-normal text-[var(--text-secondary)] leading-relaxed break-words">
-                  {cleanedFullText
-                    .split('\n\n')
-                    .filter((p) => p.trim().length > 0)
-                    .map((para, idx) => (
+              {/* Developing Story Evolution Timeline (Shown automatically when 3+ wires corroborate) */}
+              {totalSources >= 3 && evolutionTimeline.entries.length >= 3 && (
+                <section className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-surface)]">
+                    <div className="flex items-center gap-2">
+                      <History className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                      <h3 className="font-display text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-primary)]">
+                        DEVELOPING STORY TIMELINE
+                      </h3>
+                    </div>
+                    <span className="font-display text-[10px] font-extrabold uppercase tracking-wider tabular-nums px-2 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
+                      {evolutionTimeline.spanLabel}
+                    </span>
+                  </div>
+
+                  <div className="p-4">
+                    <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-3.5">
+                      {evolutionTimeline.entries.map((node) => {
+                        const meta = getPublisherMeta(node.source);
+                        return (
+                          <li key={node.id} className="relative">
+                            <span
+                              className="absolute -left-[22px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)]"
+                              style={{ backgroundColor: meta.dotColor }}
+                              aria-hidden="true"
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                              <span className="font-body text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
+                                {formatISTTime(node.publishedAt, node.timestamp)}
+                              </span>
+                              <span
+                                className={`font-display text-[9px] font-extrabold uppercase tracking-wider tabular-nums px-1.5 py-0.5 rounded border ${
+                                  node.isOrigin
+                                    ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                    : node.isLatest
+                                    ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
+                                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                                }`}
+                              >
+                                {node.isOrigin
+                                  ? node.stepLabel
+                                  : node.isLatest
+                                  ? `${node.elapsedTag} · LATEST UPDATE`
+                                  : `${node.elapsedTag} · ${node.stepLabel}`}
+                              </span>
+                              <span className="font-display text-[10px] font-extrabold text-[var(--text-primary)]">
+                                {node.source}
+                              </span>
+                            </div>
+
+                            <a
+                              href={node.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="group inline-flex items-start gap-1.5 font-body text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-primary)] leading-snug transition-colors"
+                            >
+                              <span>{node.title}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 opacity-60 group-hover:opacity-100" />
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
+                </section>
+              )}
+
+              {/* RSS Dispatch Full Available Text + On-Demand Zero-AI Full-Article Extractor */}
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>FULL WIRE DISPATCH</span>
+                  </h3>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleAutoExtract}
+                      aria-pressed={autoExtractEnabled}
+                      className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                        autoExtractEnabled
+                          ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                      }`}
+                      title="Automatically extract full article body when opening a dispatch"
+                    >
+                      AUTO-EXTRACT: {autoExtractEnabled ? 'ON' : 'OFF'}
+                    </button>
+
+                    {canExtract && (
+                      <button
+                        type="button"
+                        onClick={() => void handleExtractArticle()}
+                        disabled={isExtracting}
+                        className="font-display inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider wire-accent-btn transition-colors cursor-pointer disabled:opacity-60"
+                        title="Extract full clean article text (Shortcut: E)"
+                      >
+                        {isExtracting ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <FileSearch className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isExtracting
+                            ? 'EXTRACTING...'
+                            : hasFullExtractedBody
+                            ? 'EXTRACTED (E)'
+                            : 'EXTRACT FULL ARTICLE'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {extractedArticle && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasFullExtractedBody ? (
+                      <span className="font-display inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] tabular-nums">
+                        FULL DISPATCH EXTRACTED · {extractedArticle.wordCount} WORDS ·{' '}
+                        {extractedArticle.readTimeMinutes} MIN READ
+                        {extractedArticle.byline ? ` · BY ${extractedArticle.byline}` : ''}
+                      </span>
+                    ) : (
+                      <span className="font-display inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
+                        PUBLISHER SUMMARY ONLY (PAYWALL / PROTECTED)
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {extractedArticle && extractedArticle.paragraphs.length >= 2 ? (
+                  <div className="space-y-3.5 font-body text-[13.5px] sm:text-[14px] font-normal text-[var(--text-primary)]/90 leading-relaxed break-words">
+                    {extractedArticle.paragraphs.map((para, idx) => (
                       <p key={idx}>{para}</p>
                     ))}
-                </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 font-body text-xs sm:text-[13.5px] font-normal text-[var(--text-secondary)] leading-relaxed break-words">
+                    {cleanedFullText
+                      .split('\n\n')
+                      .filter((p) => p.trim().length > 0)
+                      .map((para, idx) => (
+                        <p key={idx}>{para}</p>
+                      ))}
+                  </div>
+                )}
 
                 {item.tags && item.tags.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-2">
@@ -490,8 +855,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
           ) : (
             /* SOURCE MATRIX TAB */
             <div className="space-y-4">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Layers className="w-4 h-4 text-[var(--accent-primary)]" />
                     <h3 className="font-display font-extrabold text-xs uppercase tracking-wider text-[var(--text-primary)]">
@@ -501,58 +866,148 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                     </h3>
                   </div>
                   <span className="font-body text-[11px] font-medium text-[var(--text-muted)]">
-                    Chronological comparison
+                    {totalSources >= 3 && evolutionTimeline.spanLabel
+                      ? evolutionTimeline.spanLabel
+                      : 'Chronological comparison'}
                   </span>
                 </div>
                 <p className="font-body text-xs text-[var(--text-secondary)]">
                   Compare headline framing and publication timestamps across every corroborating publisher carrying this dispatch.
                 </p>
+
+                {totalSources >= 3 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSourceSortOrder('evolution')}
+                      className={`font-display px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                        sourceSortOrder === 'evolution'
+                          ? 'wire-accent-btn border-transparent'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      EVOLUTION TIMELINE (OLDEST → NEWEST)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSourceSortOrder('latest')}
+                      className={`font-display px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                        sourceSortOrder === 'latest'
+                          ? 'wire-accent-btn border-transparent'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      LATEST FIRST
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-[var(--bg-elevated)]">
-                {chronologicalMatrix.map((entry) => {
-                  const meta = getPublisherMeta(entry.source);
-                  return (
-                    <a
-                      key={entry.id}
-                      href={entry.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-start justify-between gap-3 px-4 py-3.5 hover:bg-[var(--bg-hover)] transition-colors"
-                    >
-                      <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2 font-body text-[11px]">
+              {totalSources >= 3 && sourceSortOrder === 'evolution' ? (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
+                  <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-4">
+                    {evolutionTimeline.entries.map((entry) => {
+                      const meta = getPublisherMeta(entry.source);
+                      return (
+                        <li key={entry.id} className="relative">
                           <span
-                            className="w-2 h-2 rounded-full shrink-0"
+                            className="absolute -left-[22px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)]"
                             style={{ backgroundColor: meta.dotColor }}
+                            aria-hidden="true"
                           />
-                          <span className="font-bold text-[var(--text-primary)]">
-                            {entry.source}
-                          </span>
-                          {entry.isPrimary && (
-                            <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
-                              LEAD WIRE
+                          <a
+                            href={entry.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-start justify-between gap-3 rounded-lg p-2 -mx-2 hover:bg-[var(--bg-hover)] transition-colors"
+                          >
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 font-body text-[11px]">
+                                <span className="font-bold text-[var(--text-primary)]">
+                                  {entry.source}
+                                </span>
+                                <span
+                                  className={`font-display text-[9px] font-extrabold uppercase tracking-wider tabular-nums px-1.5 py-0.5 rounded border ${
+                                    entry.isOrigin
+                                      ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                      : entry.isLatest
+                                      ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
+                                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                                  }`}
+                                >
+                                  {entry.isOrigin
+                                    ? entry.stepLabel
+                                    : entry.isLatest
+                                    ? `${entry.elapsedTag} · LATEST UPDATE`
+                                    : `${entry.elapsedTag} · ${entry.stepLabel}`}
+                                </span>
+                                {entry.isGoogleNews && (
+                                  <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
+                                    G
+                                  </span>
+                                )}
+                                <span className="font-semibold tabular-nums text-[var(--text-muted)] inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  {formatISTTime(entry.publishedAt, entry.timestamp)}
+                                </span>
+                              </div>
+                              <p className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug">
+                                {entry.title}
+                              </p>
+                            </div>
+                            <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-1" />
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-[var(--bg-elevated)]">
+                  {chronologicalMatrix.map((entry) => {
+                    const meta = getPublisherMeta(entry.source);
+                    return (
+                      <a
+                        key={entry.id}
+                        href={entry.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start justify-between gap-3 px-4 py-3.5 hover:bg-[var(--bg-hover)] transition-colors"
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 font-body text-[11px]">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: meta.dotColor }}
+                            />
+                            <span className="font-bold text-[var(--text-primary)]">
+                              {entry.source}
                             </span>
-                          )}
-                          {entry.isGoogleNews && (
-                            <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
-                              G
+                            {entry.isPrimary && (
+                              <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
+                                LEAD WIRE
+                              </span>
+                            )}
+                            {entry.isGoogleNews && (
+                              <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
+                                G
+                              </span>
+                            )}
+                            <span className="font-semibold tabular-nums text-[var(--text-muted)] inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {formatISTTime(entry.publishedAt, entry.timestamp)}
                             </span>
-                          )}
-                          <span className="font-semibold tabular-nums text-[var(--text-muted)] inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {formatISTTime(entry.publishedAt, entry.timestamp)}
-                          </span>
+                          </div>
+                          <p className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug">
+                            {entry.title}
+                          </p>
                         </div>
-                        <p className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug">
-                          {entry.title}
-                        </p>
-                      </div>
-                      <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-1" />
-                    </a>
-                  );
-                })}
-              </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-1" />
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

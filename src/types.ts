@@ -14,7 +14,16 @@ export type NewsCategory =
 
 export type UrgencyLevel = 'flash' | 'developing' | 'bulletin' | 'standard';
 
-export type ViewDensity = 'compact' | 'rich' | 'headline_wire';
+export type SignalTag =
+  | 'RATE DECISION'
+  | 'REGULATORY'
+  | 'EARNINGS'
+  | 'M&A / IPO'
+  | 'MACRO'
+  | 'JUDICIAL'
+  | 'GEOPOLITICS';
+
+export type ViewDensity = 'compact' | 'rich' | 'headline_wire' | 'terminal_wall';
 
 export type ThemeId =
   | 'obsidian'
@@ -59,6 +68,11 @@ export interface NewsItem {
   bookmarked?: boolean;
   clusteredSources?: ClusteredSource[];
   matchedWatchlist?: string[];
+  isSurge?: boolean;
+  surgeWindowMinutes?: number;
+  velocityWiresCount?: number;
+  signalTags?: SignalTag[];
+  extractedFigures?: string[];
 }
 
 export interface SourceHealthEntry {
@@ -72,6 +86,20 @@ export interface SourceHealthEntry {
   latencyMs?: number;
   error?: string;
   isGoogleNews?: boolean;
+  isCustom?: boolean;
+}
+
+export interface CustomFeedDefinition {
+  id: string;
+  name: string;
+  mode: 'rss' | 'gnews_topic';
+  url: string;
+  topicQuery?: string;
+  whenWindow?: '1h' | '2h' | '6h' | '12h' | '24h';
+  category: NewsCategory;
+  subCategory?: string;
+  enabled: boolean;
+  createdAt: string;
 }
 
 export interface MarketTickerItem {
@@ -93,6 +121,40 @@ export interface RiverFilterState {
   searchQuery: string;
   timeRange: 'all_day' | 'last_hour' | 'past_3_hours' | 'morning';
   watchlistOnly?: boolean;
+  tickerSymbol?: string | null;
+  clusterMode?: 'clustered' | 'raw';
+}
+
+export interface DeskWorkspace {
+  id: string;
+  name: string;
+  isPreset?: boolean;
+  filters: {
+    category: NewsCategory;
+    subFilter: string;
+    urgency: string;
+    timeRange: RiverFilterState['timeRange'];
+    watchlistOnly?: boolean;
+    tickerSymbol?: string | null;
+    source?: string;
+    clusterMode?: 'clustered' | 'raw';
+  };
+  density?: ViewDensity;
+}
+
+export interface ExtractedArticlePayload {
+  success: boolean;
+  url: string;
+  title?: string;
+  byline?: string;
+  siteName?: string;
+  publishedTime?: string;
+  paragraphs: string[];
+  wordCount: number;
+  readTimeMinutes: number;
+  isPartialOrPaywalled?: boolean;
+  cached?: boolean;
+  error?: string;
 }
 
 export interface DeterministicDispatchBrief {

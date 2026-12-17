@@ -1,6 +1,6 @@
 import React from 'react';
 import { NewsItem } from '../types';
-import { ExternalLink, Bookmark, BookmarkCheck, Flame } from 'lucide-react';
+import { ExternalLink, Bookmark, BookmarkCheck, Flame, Zap } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText } from '../lib/stringUtils';
 import { getPublisherMeta } from '../lib/storyIntelligence';
@@ -39,6 +39,8 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
     const watchlistMatches = item.matchedWatchlist || [];
     const hasWatchlistMatch = watchlistMatches.length > 0;
     const isFlash = item.urgency === 'flash';
+    const isSurge = Boolean(item.isSurge);
+    const primarySignalTag = item.signalTags?.[0] || null;
     const isSourceFiltered =
       activeSourceFilter !== 'all' &&
       activeSourceFilter.toLowerCase() === item.source.toLowerCase();
@@ -49,6 +51,8 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
       ? 'border-l-[3px] border-l-[var(--accent-primary)]'
       : isFlash || hasWatchlistMatch
       ? 'border-l-[3px] border-l-[var(--accent-urgent)]'
+      : isSurge
+      ? 'border-l-[3px] border-l-[var(--accent-warning)]'
       : '';
 
     return (
@@ -75,6 +79,13 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             </span>
           )}
 
+          {isSurge && (
+            <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-warning-border)] uppercase text-[9px] sm:text-[10px] shrink-0">
+              <Zap className="w-2.5 h-2.5" />
+              SURGE
+            </span>
+          )}
+
           <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] w-[76px] truncate tracking-wider">
             [{formatCategoryShort(item.category)}]
           </span>
@@ -88,6 +99,11 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
 
           {/* Right Clickable Publisher + Actions */}
           <div className="flex items-center gap-2 shrink-0 ml-auto pl-2">
+            {primarySignalTag && (
+              <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded font-display text-[9px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] whitespace-nowrap">
+                {primarySignalTag}
+              </span>
+            )}
             <button
               type="button"
               onClick={(e) => {

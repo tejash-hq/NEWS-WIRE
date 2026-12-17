@@ -15,6 +15,7 @@ import {
   Radio,
   ArrowUpRight,
   BarChart3,
+  Zap,
 } from 'lucide-react';
 
 interface WireDigestModalProps {
@@ -62,7 +63,7 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 overflow-y-auto overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label="1-Hour Wire Digest"
@@ -136,7 +137,7 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 overflow-y-auto space-y-6 flex-1">
+        <div className="p-5 overflow-y-auto overscroll-y-contain space-y-6 flex-1">
           {/* Desk Pulse Overview */}
           <section className="space-y-3">
             <div className="flex items-center gap-2">
@@ -278,6 +279,12 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
                             <span className="inline-flex items-center gap-0.5 font-display font-extrabold text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border border-[var(--accent-urgent-border)]">
                               <Flame className="w-2.5 h-2.5" />
                               FLASH
+                            </span>
+                          )}
+                          {story.isSurge && (
+                            <span className="inline-flex items-center gap-0.5 font-display font-extrabold text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border border-[var(--accent-warning-border)]">
+                              <Zap className="w-2.5 h-2.5" />
+                              SURGE · {story.velocityWiresCount || story.sourceCount}W/{story.surgeWindowMinutes || 1}m
                             </span>
                           )}
                           <span className="font-display font-bold text-[10px] uppercase tracking-wider text-[var(--text-muted)]">

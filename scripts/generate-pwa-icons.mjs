@@ -88,8 +88,8 @@ function renderIconPng(size) {
   const raw = Buffer.alloc(stride * size);
   const aa = 2.2 / size; // analytical anti-aliasing pixel width in [-1, 1] space
 
-  const bgDark = [9, 9, 11];       // #09090B obsidian base
-  const bgGlow = [18, 18, 24];     // subtle radial terminal depth
+  const bgDark = [7, 10, 18];       // #070A12 obsidian carbon base
+  const bgGlow = [14, 20, 34];     // #0E1422 subtle radial terminal depth
   const tileFill = [14, 14, 19];   // inner emblem dark plate
   const crimson = [239, 68, 68];   // #EF4444 broadcast red
   const white = [255, 255, 255];   // #FFFFFF pulse signal
