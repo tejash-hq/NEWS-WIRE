@@ -12,6 +12,7 @@ export interface FeedConfig {
   timeoutMs?: number;
   tier?: 'fast' | 'general';
   isCustom?: boolean;
+  failoverQuery?: string;
 }
 
 // Verified 135+ English Indian, Regulatory, Regional, Global Business, World, Tech, Science & Ultra-Live Firehose RSS Wires
@@ -265,6 +266,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     defaultSource: 'The Hindu Business',
     timeoutMs: 6200,
     tier: 'fast',
+    failoverQuery: '(markets OR business OR economy OR companies OR rupee OR nifty)',
   },
   {
     id: 'hindu-economy',
@@ -275,6 +277,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     defaultSource: 'The Hindu Economy',
     timeoutMs: 6200,
     tier: 'fast',
+    failoverQuery: '(economy OR rbi OR inflation OR gdp OR exports OR fiscal)',
   },
   {
     id: 'hindu-markets',
@@ -285,6 +288,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     defaultSource: 'The Hindu Markets',
     timeoutMs: 6200,
     tier: 'fast',
+    failoverQuery: '(markets OR sensex OR nifty OR stocks OR shares OR investors)',
   },
   {
     id: 'sebi-official',
@@ -331,6 +335,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     subCategory: 'markets',
     defaultSource: 'Indian Express Business',
     tier: 'fast',
+    failoverQuery: '(markets OR business OR economy OR rbi OR sebi OR stocks)',
   },
   {
     id: 'rbi-official',
@@ -630,6 +635,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     subCategory: 'companies',
     defaultSource: 'TOI Business',
     tier: 'fast',
+    failoverQuery: '(markets OR business OR sensex OR nifty OR economy OR stocks)',
   },
   {
     id: 'ndtv-top',
@@ -689,6 +695,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     subCategory: 'companies',
     defaultSource: 'HT Business',
     tier: 'fast',
+    failoverQuery: '(markets OR business OR economy OR stocks OR sensex OR nifty)',
   },
   {
     id: 'scroll-in',
@@ -964,6 +971,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'tech',
     defaultSource: 'CNBC Tech',
     tier: 'general',
+    failoverQuery: '(tech OR ai OR software OR startup OR smartphone OR semiconductor)',
   },
 
   // --- SCIENCE & SPACE ---
@@ -1060,7 +1068,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'gnews-culture',
-    url: 'https://news.google.com/rss/search?q=(Architecture+OR+Design+OR+Art+Exhibition+OR+Literature)+when:12h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(%22art+exhibition%22+OR+%22architecture+biennale%22+OR+%22film+festival%22+OR+%22booker+prize%22+OR+%22museum+exhibition%22+OR+%22literature+festival%22+OR+%22contemporary+art%22)+-professor+-assistant+-faculty+-vacancy+when:12h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'culture',
     defaultSource: 'Google News Culture',
@@ -1146,6 +1154,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'entertainment',
     defaultSource: 'TOI Entertainment',
     tier: 'general',
+    failoverQuery: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
   },
   {
     id: 'ndtv-movies',
@@ -1154,6 +1163,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'entertainment',
     defaultSource: 'NDTV Movies',
     tier: 'general',
+    failoverQuery: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
   },
   {
     id: 'hindu-cinema',
@@ -1163,6 +1173,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     defaultSource: 'The Hindu Cinema',
     timeoutMs: 6200,
     tier: 'general',
+    failoverQuery: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
   },
   {
     id: 'variety-gnews',
@@ -1190,6 +1201,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'sports',
     defaultSource: 'TOI Sports',
     tier: 'general',
+    failoverQuery: '(cricket OR football OR sport OR ipl OR tennis OR f1 OR match)',
   },
   {
     id: 'ndtv-sports',
@@ -1198,6 +1210,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     category: 'sports',
     defaultSource: 'NDTV Sports',
     tier: 'general',
+    failoverQuery: '(cricket OR football OR sport OR ipl OR tennis OR f1 OR match)',
   },
   {
     id: 'hindu-sport',
@@ -1207,6 +1220,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
     defaultSource: 'The Hindu Sport',
     timeoutMs: 6200,
     tier: 'general',
+    failoverQuery: '(cricket OR football OR sport OR ipl OR tennis OR f1 OR match)',
   },
   {
     id: 'cricinfo-gnews',

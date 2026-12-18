@@ -18,6 +18,36 @@ export function isEnglishOnlyItem(
   return true;
 }
 
+const ACADEMIC_JOB_PREFIX_REGEX =
+  /^(associate professor|assistant professor|professor of |lecturer in |postdoctoral fellow|faculty position|job opening|hiring for |walk-in interview)\b/i;
+
+const ACADEMIC_JOB_BOARD_REGEX =
+  /(professor|chair|dean|fellow) of .*, (university|college|institute) of /i;
+
+const REGIONAL_LANGUAGE_BULLETIN_REGEX =
+  /\b(ndtv marathi|abp majha|zee 24 taas|etv telugu|sun news tamil|asianet news malayalam|tv9 marathi|tv9 kannada|kannada headlines|marathi .* headlines)\b/i;
+
+/**
+ * Gatekeeper that rejects non-English scripts, syndicated university/corporate
+ * job listings, regional-language video bulletins, and sub-4-word / <18-char stubs.
+ */
+export function isValidEditorialNewsItem(
+  item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string }
+): boolean {
+  if (!isEnglishOnlyItem(item)) return false;
+  const title = (item.title || '').replace(/\s+/g, ' ').trim();
+  if (title.length < 18) return false;
+  const words = title.split(/\s+/).filter(Boolean);
+  if (words.length < 4) return false;
+  if (ACADEMIC_JOB_PREFIX_REGEX.test(title) || ACADEMIC_JOB_BOARD_REGEX.test(title)) {
+    return false;
+  }
+  if (REGIONAL_LANGUAGE_BULLETIN_REGEX.test(title)) {
+    return false;
+  }
+  return true;
+}
+
 export interface PublisherMeta {
   canonicalKey: string;
   dotColor: string;
@@ -421,6 +451,9 @@ const HUB_TOKENS = new Set([
   'court', 'courts', 'police', 'company', 'companies', 'firm', 'firms', 'result', 'results',
   'profit', 'profits', 'revenue', 'revenues', 'price', 'prices', 'rate', 'rates',
   'policy', 'china', 'russia', 'us', 'trump', 'modi', 'chennai', 'mumbai', 'delhi',
+  'university', 'college', 'institute', 'professor', 'department', 'festival', 'museum',
+  'award', 'awards', 'tourism', 'promotes', 'promote', 'unveils', 'unveil',
+  'clarifies', 'clarify', 'questions', 'question',
 ]);
 
 const MARKET_RALLY_VERBS =
@@ -548,15 +581,167 @@ function hasOppositeMarketDirection(titleA: string, titleB: string): boolean {
   return false;
 }
 
+const ROUNDUP_HEADLINE_REGEX =
+  /\b(headlines|top stories|morning brief|evening wrap|news wrap|live updates:|in pics\b|photo gallery)\b/i;
+
+/**
+ * Multi-topic roundup / bulletin headlines MUST stand alone and never absorb
+ * unrelated stories into false clusters or join existing story clusters.
+ */
+export function isRoundupHeadline(title: string): boolean {
+  if (!title) return false;
+  const pipeCount = (title.match(/\|/g) || []).length;
+  if (pipeCount >= 2) return true;
+  return ROUNDUP_HEADLINE_REGEX.test(title);
+}
+
+const NON_ANCHOR_CAPS = new Set([
+  ...STOP_WORDS,
+  ...HUB_TOKENS,
+  'news', 'video', 'watch', 'live', 'report', 'reports', 'today', 'best', 'new', 'top',
+  'pics', 'stars', 'star', 'assistant', 'associate', 'govt', 'government', 'official',
+  'minister', 'ministry', 'former', 'chief', 'national', 'state', 'central', 'union',
+  'high', 'big', 'major', 'exclusive', 'breaking', 'update', 'updates', 'latest',
+  'opens', 'open', 'close', 'closes', 'rises', 'falls', 'jumps', 'drops', 'gains',
+  'hits', 'gets', 'sees', 'says', 'amid', 'after', 'before', 'over', 'under', 'into',
+  'from', 'with', 'about', 'against', 'between', 'during', 'how', 'why', 'what', 'when',
+  'where', 'who', 'all', 'more', 'most', 'first', 'next', 'last', 'year', 'years', 'day',
+  'days', 'week', 'month', 'world', 'global', 'india', 'indian', 'reacts', 'reveals',
+  'shares', 'announces', 'launches', 'orders', 'warns', 'calls', 'names', 'plans', 'files',
+  'seeks', 'shows', 'finds', 'makes', 'takes', 'gives', 'holds', 'keeps', 'cuts', 'hikes',
+]);
+
+function normalizeAndStemAnchor(rawLower: string): string {
+  let stem = rawLower.replace(/[^a-z0-9]/g, '');
+  if (!stem) return '';
+  if (IMPORTANT_SHORT_TOKENS.has(stem) || PROTECTED_COMPOUND_TOKENS.has(stem)) return stem;
+  if (stem.length > 5 && stem.endsWith('ing')) stem = stem.slice(0, -3);
+  else if (stem.length > 4 && stem.endsWith('ies')) stem = stem.slice(0, -3) + 'y';
+  else if (stem.length > 4 && stem.endsWith('es') && !stem.endsWith('ses')) stem = stem.slice(0, -2);
+  else if (stem.length > 4 && stem.endsWith('s') && !stem.endsWith('ss')) stem = stem.slice(0, -1);
+  return stem;
+}
+
+/**
+ * Extracts proper-noun / acronym / numeric Anchor Entities from original-case headlines.
+ */
+export function extractAnchorTokens(rawTitle: string): Set<string> {
+  const anchors = new Set<string>();
+  if (!rawTitle) return anchors;
+
+  // Map normalized canonical institution / macro entities if present in original title
+  const lowerTitle = rawTitle.toLowerCase();
+  if (/\breserve bank(?: of india)?\b|\brbi\b/i.test(lowerTitle)) anchors.add('rbi');
+  if (/\bsupreme court\b/i.test(lowerTitle)) anchors.add('supremecourt');
+  if (/\b(?:federal reserve|us fed)\b/i.test(lowerTitle)) anchors.add('fed');
+  if (/\bsebi\b|\bsecurities and exchange board\b/i.test(lowerTitle)) anchors.add('sebi');
+  if (/\bsensex\b/i.test(lowerTitle)) anchors.add('sensex');
+  if (/\bnifty\b/i.test(lowerTitle)) anchors.add('nifty');
+  if (/\bartificial intelligence\b|\bai\b/i.test(lowerTitle)) anchors.add('ai');
+  if (
+    /\bsc\b/i.test(lowerTitle) &&
+    /\b(verdict|bench|bail|court|plea|petition|justice|cji|notice|order|stay|quash|judg?ment)\b/i.test(
+      lowerTitle
+    )
+  ) {
+    anchors.add('supremecourt');
+  }
+
+  const rawWords = rawTitle.split(/\s+/);
+  for (let idx = 0; idx < rawWords.length; idx++) {
+    const cleaned = rawWords[idx].replace(/^[^A-Za-z0-9]+|['’`][^A-Za-z0-9]*$/g, '').replace(/[^A-Za-z0-9.-]+$/g, '');
+    if (!cleaned || cleaned.length < 2) continue;
+
+    const lower = cleaned.toLowerCase();
+    const isAllCapsAcronym = /^[A-Z0-9]{2,8}$/.test(cleaned);
+    const hasDigit = /\d/.test(cleaned);
+    const isCapitalized = /^[A-Z][A-Za-z0-9'.-]{1,}$/.test(cleaned);
+
+    if (isAllCapsAcronym) {
+      if (!NON_ANCHOR_CAPS.has(lower) || IMPORTANT_SHORT_TOKENS.has(lower)) {
+        const stem = normalizeAndStemAnchor(lower);
+        if (stem.length >= 2 && !NON_ANCHOR_CAPS.has(stem)) {
+          anchors.add(stem);
+        }
+      }
+      continue;
+    }
+
+    if (hasDigit) {
+      const numericStem = lower.replace(/[^a-z0-9.]/g, '').replace(/\.+$/, '');
+      if (numericStem.length >= 2) {
+        anchors.add(numericStem);
+      }
+      continue;
+    }
+
+    if (isCapitalized) {
+      const stem = normalizeAndStemAnchor(lower);
+      if (!stem || stem.length < 3) continue;
+      if (NON_ANCHOR_CAPS.has(lower) || NON_ANCHOR_CAPS.has(stem)) continue;
+      // Ignore common sentence/clause starters at index 0 or right after ':' / '|' unless genuinely specific proper nouns
+      const prevChar = idx > 0 ? rawWords[idx - 1].slice(-1) : '';
+      const isClauseStart = idx === 0 || prevChar === ':' || prevChar === '|' || prevChar === '-';
+      if (isClauseStart && STOP_WORDS.has(lower)) continue;
+      anchors.add(stem);
+    }
+  }
+
+  return anchors;
+}
+
+function canonicalClusterDesk(cat: NewsCategory): NewsCategory {
+  if (cat === 'culture') return 'entertainment';
+  if (cat === 'finance') return 'india_markets';
+  return cat;
+}
+
+export function areClusterCategoriesCompatible(
+  catA: NewsCategory,
+  catB: NewsCategory
+): boolean {
+  const a = canonicalClusterDesk(catA);
+  const b = canonicalClusterDesk(catB);
+  if (a === b) return true;
+  if ((a === 'india' && b === 'politics') || (a === 'politics' && b === 'india')) return true;
+  if (
+    (a === 'india_markets' && b === 'global_business') ||
+    (a === 'global_business' && b === 'india_markets')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function areHeadlinesSameStory(
   tokensA: Set<string>,
   tokensB: Set<string>,
   titleA = '',
-  titleB = ''
+  titleB = '',
+  categoryA?: NewsCategory,
+  categoryB?: NewsCategory
 ): boolean {
+  if (titleA && isRoundupHeadline(titleA)) return false;
+  if (titleB && isRoundupHeadline(titleB)) return false;
+  if (categoryA && categoryB && !areClusterCategoriesCompatible(categoryA, categoryB)) {
+    return false;
+  }
   if (tokensA.size < 2 || tokensB.size < 2) return false;
   if (hasDistinctQuarterMismatch(tokensA, tokensB)) return false;
   if (titleA && titleB && hasOppositeMarketDirection(titleA, titleB)) return false;
+
+  if (titleA && titleB) {
+    const anchorsA = extractAnchorTokens(titleA);
+    const anchorsB = extractAnchorTokens(titleB);
+    let sharedAnchor = false;
+    for (const a of anchorsA) {
+      if (anchorsB.has(a)) {
+        sharedAnchor = true;
+        break;
+      }
+    }
+    if (!sharedAnchor) return false;
+  }
 
   let weightA = 0;
   for (const t of tokensA) {
@@ -588,8 +773,8 @@ export function areHeadlinesSameStory(
   const weightedOverlap = sharedWeighted / minWeight;
   const weightedJaccard = sharedWeighted / unionWeight;
 
-  if (weightedOverlap >= 0.52) return true;
-  if (weightedJaccard >= 0.36 && sharedSpecific >= 3) return true;
+  if (weightedOverlap >= 0.56) return true;
+  if (weightedJaccard >= 0.38 && sharedSpecific >= 3) return true;
   return false;
 }
 
@@ -966,7 +1151,7 @@ export function processNewsRiver(
 
   const normalized = items
     .filter((item) => {
-      if (!isEnglishOnlyItem(item)) return false;
+      if (!isValidEditorialNewsItem(item)) return false;
       if (mutedSet.size === 0) return true;
       const pubKey = getPublisherMeta(item.source).canonicalKey;
       const lowerSrc = (item.source || '').toLowerCase();
@@ -980,6 +1165,7 @@ export function processNewsRiver(
         source: item.source,
         subCategory: item.subCategory,
         location: item.location,
+        isLockedFeed: !item.isGoogleNews,
       });
       const normalizedCat = classified.category;
       const parsedMs = new Date(item.publishedAt).getTime();
@@ -1022,6 +1208,7 @@ export function processNewsRiver(
     const item = entry.item;
     const pubMs = entry.pubMs || fallbackNowMs;
     const pubKey = entry.pubKey;
+    const canCluster = !isRoundupHeadline(item.title);
     const tokens = extractHeadlineTokens(item.title);
     const sourceEntryKey = `${pubKey}::${item.id}`;
 
@@ -1034,7 +1221,7 @@ export function processNewsRiver(
     const indexTokens = nonHubTokens.length >= 2 ? nonHubTokens : Array.from(tokens);
 
     let matchedCluster: StoryCluster | null = null;
-    if (tokens.size >= 2) {
+    if (canCluster && tokens.size >= 2) {
       const candidateHits = new Map<number, number>();
       for (const token of indexTokens) {
         const clusterIndices = tokenToClusterIndices.get(token);
@@ -1049,9 +1236,19 @@ export function processNewsRiver(
       for (const [clusterIdx, hitCount] of candidateHits.entries()) {
         if (hitCount < 2) continue;
         const cluster = clusters[clusterIdx];
+        if (!areClusterCategoriesCompatible(item.category, cluster.master.category)) continue;
         const maxWindowMs = Math.min(itemWindowMs, getClusterWindowMs(cluster.master.category));
         if (Math.abs(cluster.publishedMs - pubMs) > maxWindowMs) continue;
-        if (areHeadlinesSameStory(tokens, cluster.tokens, item.title, cluster.master.title)) {
+        if (
+          areHeadlinesSameStory(
+            tokens,
+            cluster.tokens,
+            item.title,
+            cluster.master.title,
+            item.category,
+            cluster.master.category
+          )
+        ) {
           matchedCluster = cluster;
           break;
         }
@@ -1077,13 +1274,16 @@ export function processNewsRiver(
         sourcesMap,
       });
 
-      for (const token of indexTokens) {
-        let list = tokenToClusterIndices.get(token);
-        if (!list) {
-          list = [];
-          tokenToClusterIndices.set(token, list);
+      // Quarantine roundups from ever indexing into cluster lookup
+      if (canCluster) {
+        for (const token of indexTokens) {
+          let list = tokenToClusterIndices.get(token);
+          if (!list) {
+            list = [];
+            tokenToClusterIndices.set(token, list);
+          }
+          list.push(newClusterIdx);
         }
-        list.push(newClusterIdx);
       }
     } else {
       if (URGENCY_RANK[item.urgency] > URGENCY_RANK[matchedCluster.master.urgency]) {

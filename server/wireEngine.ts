@@ -18,6 +18,7 @@ import {
   classifyStrictUrgency,
   NON_ENGLISH_SCRIPT_REGEX,
   isEnglishOnlyItem,
+  isValidEditorialNewsItem,
   getPublisherMeta,
 } from '../src/lib/storyIntelligence.js';
 import { classifyStoryCategory } from '../src/lib/categoryClassifier.js';
@@ -209,7 +210,7 @@ function loadDiskStore(): void {
     if (Array.isArray(parsed.riverItems) && parsed.riverItems.length > 0) {
       const loadedLive = parsed.riverItems
         .filter((item): item is NewsItem => Boolean(item && item.id && item.title))
-        .filter((item) => !isMockNewsItem(item.id) && isEnglishOnlyItem(item))
+        .filter((item) => !isMockNewsItem(item.id) && isValidEditorialNewsItem(item))
         .map((item) => {
           const classified = classifyStoryCategory({
             title: item.title,
@@ -218,6 +219,7 @@ function loadDiskStore(): void {
             source: item.source,
             subCategory: item.subCategory,
             location: item.location,
+            isLockedFeed: !item.isGoogleNews,
           });
           if (item.publishedAt) {
             knownItemPublishedAt.set(item.id, item.publishedAt);
@@ -773,6 +775,7 @@ export function parseRssItemsToNews(
     defaultSource: string;
     isGoogleNews?: boolean;
     isCustom?: boolean;
+    isFailover?: boolean;
   },
   isGoogleAggregated: boolean,
   maxItems?: number
@@ -804,7 +807,7 @@ export function parseRssItemsToNews(
     if (NON_ENGLISH_SCRIPT_REGEX.test(String(item.title))) continue;
 
     const { sourceName, cleanTitle } = extractRssSourceName(item, feedConfig.defaultSource);
-    if (!cleanTitle || NON_ENGLISH_SCRIPT_REGEX.test(cleanTitle)) continue;
+    if (!cleanTitle || !isValidEditorialNewsItem({ title: cleanTitle, summary: '' })) continue;
 
     const rawRichBody = String(
       item.contentEncoded ||
@@ -838,6 +841,10 @@ export function parseRssItemsToNews(
     }
     if (fullContentText.length > 2500) {
       fullContentText = `${fullContentText.substring(0, 2497).trimEnd()}…`;
+    }
+
+    if (!isValidEditorialNewsItem({ title: cleanTitle, summary: summaryText, fullContent: fullContentText })) {
+      continue;
     }
 
     // Deterministic SHA-256 RSS ID (stable across restarts, bookmarks, and re-syncs)
@@ -881,6 +888,9 @@ export function parseRssItemsToNews(
 
     const timestamp = formatISTTimestamp(validPubDate);
     const cleanUrl = sanitizeArticleUrl(item.link);
+    const isFailoverOrAggregated = Boolean(
+      isGoogleAggregated || feedConfig.isGoogleNews || feedConfig.isFailover
+    );
     const classified = classifyStoryCategory({
       title: cleanTitle,
       summary: summaryText,
@@ -888,6 +898,7 @@ export function parseRssItemsToNews(
       feedId: feedConfig.id,
       source: sourceName,
       subCategory: feedConfig.subCategory,
+      isLockedFeed: !isFailoverOrAggregated,
     });
     const realCategory = classified.category;
     const resolvedSubCategory = classified.subCategory;
@@ -943,7 +954,7 @@ export function parseRssItemsToNews(
 }
 
 export function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true): NewsItem[] {
-  const validIncoming = incoming.filter((item) => isEnglishOnlyItem(item));
+  const validIncoming = incoming.filter((item) => isValidEditorialNewsItem(item));
   if (validIncoming.length === 0) return [];
 
   // Purge cold-boot fallback items immediately once real RSS dispatches arrive
@@ -1097,20 +1108,72 @@ function mergeRecoveredItems(primary: NewsItem[], recovered: NewsItem[]): NewsIt
   );
 }
 
+const DEDICATED_SINGLE_BEAT_DOMAINS = new Set([
+  'sebi.gov.in',
+  'rbi.org.in',
+  'espncricinfo.com',
+  'variety.com',
+  'hollywoodreporter.com',
+  'phys.org',
+  'space.com',
+  'sciencedaily.com',
+  'inc42.com',
+  'techcrunch.com',
+  'theverge.com',
+  'arstechnica.com',
+  'wired.com',
+  'venturebeat.com',
+  'technologyreview.com',
+  'entrackr.com',
+  'skysports.com',
+]);
+
+const CATEGORY_FAILOVER_SCOPES: Partial<Record<NewsCategory, string>> = {
+  entertainment: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
+  culture: '(art OR architecture OR film festival OR museum OR literature)',
+  sports: '(cricket OR football OR sport OR ipl OR tennis OR f1 OR match)',
+  india_markets: '(markets OR nifty OR sensex OR stocks OR economy OR rbi OR sebi)',
+  global_business: '(markets OR economy OR fed OR inflation OR corporate OR earnings)',
+  tech: '(tech OR ai OR software OR startup OR smartphone OR semiconductor)',
+  science: '(space OR isro OR nasa OR science OR research OR climate)',
+};
+
+export function buildFailoverRecoveryQuery(
+  feedConfig: Pick<FeedConfig, 'domain' | 'category' | 'failoverQuery'>,
+  recoveryWindow: '6h' | '12h'
+): string {
+  const cleanDomain = (feedConfig.domain || '').replace(/^www\./i, '');
+  if (feedConfig.failoverQuery && feedConfig.failoverQuery.trim()) {
+    return `site:${cleanDomain} ${feedConfig.failoverQuery.trim()} when:${recoveryWindow}`;
+  }
+  if (!DEDICATED_SINGLE_BEAT_DOMAINS.has(cleanDomain)) {
+    const scope = CATEGORY_FAILOVER_SCOPES[feedConfig.category];
+    if (scope) {
+      return `site:${cleanDomain} ${scope} when:${recoveryWindow}`;
+    }
+  }
+  return `site:${cleanDomain} when:${recoveryWindow}`;
+}
+
 async function fetchGoogleDomainRecovery(
   feedConfig: FeedConfig,
   recoveryWindow: '6h' | '12h',
   timeoutMs: number
 ): Promise<NewsItem[]> {
+  const query = buildFailoverRecoveryQuery(feedConfig, recoveryWindow);
   const recoveryUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
-    `site:${feedConfig.domain} when:${recoveryWindow}`
+    query
   )}&hl=en-IN&gl=IN&ceid=IN:en`;
   const res = await fetchXmlWithTimeout(recoveryUrl, Math.max(timeoutMs, 4800));
   if (res.status >= 400 || !res.xml) {
     throw new Error(`Recovery HTTP ${res.status}`);
   }
   const parsed = await rssParser.parseString(res.xml);
-  return parseRssItemsToNews(parsed.items || [], feedConfig, true);
+  return parseRssItemsToNews(
+    parsed.items || [],
+    { ...feedConfig, isGoogleNews: true, isFailover: true },
+    true
+  );
 }
 
 async function fetchSingleFeedConfig(

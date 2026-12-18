@@ -19,6 +19,7 @@ export interface ClassifyCategoryInput {
   source?: string;
   subCategory?: string;
   location?: string;
+  isLockedFeed?: boolean;
 }
 
 export interface CategoryClassificationResult {
@@ -26,42 +27,29 @@ export interface CategoryClassificationResult {
   subCategory?: string;
 }
 
+// ONLY lock truly dedicated single-industry domains/feeds (NEVER multi-beat news portals)
 const HARD_LOCKED_FEED_IDS = new Map<string, PrimaryDeskCategory>([
-  // India Markets single-beat regulatory / exchange feeds
+  // India Markets dedicated statutory/regulatory feeds
   ['sebi-official', 'india_markets'],
   ['rbi-official', 'india_markets'],
-  ['nse-bse-wire', 'india_markets'],
-  ['mc-buzzing', 'india_markets'],
-  ['et-stocks', 'india_markets'],
 
-  // Sports single-beat feeds
+  // Sports dedicated single-sport feed
   ['cricinfo-gnews', 'sports'],
-  ['bbc-sport', 'sports'],
-  ['espn-global', 'sports'],
-  ['sky-sports', 'sports'],
-  ['toi-sports', 'sports'],
-  ['ndtv-sports', 'sports'],
-  ['hindu-sport', 'sports'],
 
-  // Entertainment & Culture single-beat feeds
+  // Entertainment dedicated industry trades
   ['variety-gnews', 'entertainment'],
   ['hollywood-reporter', 'entertainment'],
-  ['toi-ent', 'entertainment'],
-  ['ndtv-movies', 'entertainment'],
-  ['hindu-cinema', 'entertainment'],
-  ['gnews-culture', 'entertainment'],
 
-  // Science single-beat feeds
+  // Science dedicated single-discipline feeds
   ['phys-org', 'science'],
   ['space-com', 'science'],
   ['sciencedaily', 'science'],
 ]);
 
 const HARD_LOCKED_SOURCE_MAP: { pattern: RegExp; category: PrimaryDeskCategory; subCategory?: string }[] = [
-  { pattern: /\b(sebi official|rbi official)\b|^nse\/bse wire$/i, category: 'india_markets' },
-  { pattern: /\b(espncricinfo|bbc sport|espn global|sky sports|toi sports|ndtv sports|the hindu sport)\b|^espn$/i, category: 'sports' },
-  { pattern: /\b(variety|hollywood reporter|toi entertainment|ndtv movies|the hindu cinema)\b/i, category: 'entertainment' },
-  { pattern: /\bgoogle news culture\b/i, category: 'entertainment', subCategory: 'culture' },
+  { pattern: /\b(sebi official|rbi official)\b/i, category: 'india_markets' },
+  { pattern: /\bespncricinfo\b/i, category: 'sports' },
+  { pattern: /\b(variety|hollywood reporter|bollywood hungama|pinkvilla)\b/i, category: 'entertainment' },
   { pattern: /\b(phys\.org|space\.com|sciencedaily)\b/i, category: 'science' },
 ];
 
@@ -84,9 +72,25 @@ const NON_TECH_CHIP_REGEX =
 const CORP_DIRECTOR_REGEX =
   /\b(?:managing|executive|independent|non-executive|whole-time|alternate|additional|board\s+of|ed|enforcement|cbi|revenue|finance|medical|marketing|sales|project)\s+directors?\b|\bdirectors?\s+(?:report|board|cut\s+stake)\b/gi;
 
+// --- Political / Crime / Governance Veto Against Entertainment & Sports ---
+const POLITICAL_LEADER_GOVERNANCE_VETO_REGEX =
+  /\b(bhagwant mann|chandrababu naidu|amit shah|rahul gandhi|sharad pawar|supriya sule|narendra modi|mk stalin|mamata banerjee|arvind kejriwal|yogi adityanath|congress|bjp|aap|dmk|tdp|chief minister|governor|parliament|lok sabha|rajya sabha|state tourism)\b/i;
+
+const CRIME_INVESTIGATION_VETO_REGEX =
+  /\b(gangster|lawrence bishnoi|corruption charges|ed raid|cbi|murder|drugs|police custody)\b/i;
+
+const OTT_DOCU_BIOPIC_EXCEPTION_REGEX =
+  /\b(biopic|documentary|netflix|prime video|film based on|web series|ott release)\b/i;
+
+const BOX_OFFICE_COLLECTION_REGEX =
+  /\b(box office|day \d+ collection|worldwide collection|opening weekend|ticket sales|grosses)\b/i;
+
+const DOMESTIC_CIVIC_SIGNAL_REGEX =
+  /\b(police|arrest|arrested|accused|fir|custody|crime|scam|protest|strike|weather|rainfall|monsoon|cyclone|airport|railway|metro|highway|hospital|municipal|panchayat)\b/i;
+
 // --- Weighted Term Tables ---
 const ENTERTAINMENT_STRONG_REGEX =
-  /\b(bollywood|hollywood|tollywood|kollywood|mollywood|box office|filmfare|oscars?|cannes|imdb|pinkvilla|showbiz|ott release|theatrical release|movie review|film festival|web series|netflix|prime video|jiohotstar|jiocinema|architecture biennale|art exhibition|literature festival|museum|golden lion|filmfare|soundtrack|music video)\b/i;
+  /\b(bollywood|hollywood|tollywood|kollywood|mollywood|box office|filmfare|oscars?|cannes|imdb|pinkvilla|showbiz|ott release|theatrical release|movie review|film festival|web series|netflix|prime video|jiohotstar|jiocinema|architecture biennale|art exhibition|literature festival|museum exhibition|golden lion|soundtrack|music video)\b/i;
 
 const ENTERTAINMENT_CONTEXT_REGEX =
   /\b(cinema|trailer|teaser|actor|actress|celebrity|blockbuster|premiere|movies?|films?|soundtrack|starring|biopic)\b/i;
@@ -153,23 +157,26 @@ export function classifyStoryCategory(
   const summary = (input.summary || '').trim();
   const source = (input.source || '').trim();
   const feedId = (input.feedId || '').trim();
+  const allowHardLock = input.isLockedFeed !== false;
   const combinedRaw = `${source} ${title} ${summary} ${input.location || ''}`;
 
-  // 1. Hard-Locked Single-Beat Feeds & Sources (Never override)
-  if (feedId && HARD_LOCKED_FEED_IDS.has(feedId)) {
-    const lockedCat = HARD_LOCKED_FEED_IDS.get(feedId)!;
-    const subCategory =
-      feedId === 'gnews-culture' || input.subCategory === 'culture'
-        ? 'culture'
-        : input.subCategory;
-    return { category: lockedCat, subCategory };
-  }
-
-  for (const rule of HARD_LOCKED_SOURCE_MAP) {
-    if (rule.pattern.test(source)) {
+  // 1. Hard-Locked Dedicated Single-Industry Feeds & Sources ONLY (bypassed on failover/Google News)
+  if (allowHardLock) {
+    if (feedId && HARD_LOCKED_FEED_IDS.has(feedId)) {
+      const lockedCat = HARD_LOCKED_FEED_IDS.get(feedId)!;
       const subCategory =
-        rule.subCategory || (input.subCategory === 'culture' ? 'culture' : input.subCategory);
-      return { category: rule.category, subCategory };
+        feedId === 'gnews-culture' || input.subCategory === 'culture'
+          ? 'culture'
+          : input.subCategory;
+      return { category: lockedCat, subCategory };
+    }
+
+    for (const rule of HARD_LOCKED_SOURCE_MAP) {
+      if (rule.pattern.test(source)) {
+        const subCategory =
+          rule.subCategory || (input.subCategory === 'culture' ? 'culture' : input.subCategory);
+        return { category: rule.category, subCategory };
+      }
     }
   }
 
@@ -197,11 +204,12 @@ export function classifyStoryCategory(
   };
 
   if (baseline) {
-    scores[baseline] += 3.5;
+    scores[baseline] += 2.0;
   }
 
   const cleanTitle = sanitizeClassifierText(title);
   const cleanSummary = sanitizeClassifierText(summary);
+  const isBoxOfficeReport = BOX_OFFICE_COLLECTION_REGEX.test(combinedRaw);
 
   const applyWeightedRegex = (
     cat: PrimaryDeskCategory,
@@ -217,11 +225,17 @@ export function classifyStoryCategory(
   applyWeightedRegex('sports', SPORTS_STRONG_REGEX, 6.0, 3.0);
   applyWeightedRegex('entertainment', ENTERTAINMENT_STRONG_REGEX, 6.0, 3.0);
 
-  // India Markets Strong
-  if (INDIA_MARKETS_STRONG_REGEX.test(cleanTitle) || RUPEE_SYMBOL_REGEX.test(title)) {
+  // India Markets Strong (never misroute film box-office crores into India Markets)
+  if (
+    !isBoxOfficeReport &&
+    (INDIA_MARKETS_STRONG_REGEX.test(cleanTitle) || RUPEE_SYMBOL_REGEX.test(title))
+  ) {
     scores.india_markets += 7.0;
   }
-  if (INDIA_MARKETS_STRONG_REGEX.test(cleanSummary) || RUPEE_SYMBOL_REGEX.test(summary)) {
+  if (
+    !isBoxOfficeReport &&
+    (INDIA_MARKETS_STRONG_REGEX.test(cleanSummary) || RUPEE_SYMBOL_REGEX.test(summary))
+  ) {
     scores.india_markets += 3.5;
   }
 
@@ -267,14 +281,38 @@ export function classifyStoryCategory(
     applyWeightedRegex('entertainment', ENTERTAINMENT_CONTEXT_REGEX, 2.0, 1.0);
   }
 
+  // Hard Political / Crime / Governance Veto Against Entertainment & Sports
+  // (Except explicit biopics / documentaries / OTT series based on true events)
+  const hasPoliticalVeto = POLITICAL_LEADER_GOVERNANCE_VETO_REGEX.test(combinedRaw);
+  const hasCrimeVeto = CRIME_INVESTIGATION_VETO_REGEX.test(combinedRaw);
+  const isOttDocuOrBiopic = OTT_DOCU_BIOPIC_EXCEPTION_REGEX.test(combinedRaw);
+
+  if ((hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic) {
+    if (hasPoliticalVeto) {
+      scores.politics += 6.0;
+    } else {
+      scores.india += 6.0;
+    }
+    scores.entertainment -= 8.0;
+    scores.sports -= 8.0;
+  }
+
+  // Domestic Civic/Crime/Weather Anchor (helps non-entertainment stories from portal feeds exit ENT)
+  const domesticTarget: PrimaryDeskCategory = hasIndiaContext ? 'india' : 'world';
+  if (DOMESTIC_CIVIC_SIGNAL_REGEX.test(cleanTitle)) {
+    scores[domesticTarget] += 3.0;
+  } else if (cleanSummary && DOMESTIC_CIVIC_SIGNAL_REGEX.test(cleanSummary)) {
+    scores[domesticTarget] += 1.5;
+  }
+
   // Indian National Anchor (prevents domestic civic/crime/metro/court items from leaking to World)
   if (hasIndiaContext && !WORLD_STRONG_REGEX.test(cleanTitle)) {
-    scores.india += 2.2;
+    scores.india += 1.8;
   }
 
   // Determine highest scoring category
   let bestCat: PrimaryDeskCategory = baseline || (hasIndiaContext ? 'india' : 'world');
-  let bestScore = -1;
+  let bestScore = -Infinity;
 
   for (const cat of Object.keys(scores) as PrimaryDeskCategory[]) {
     if (scores[cat] > bestScore) {
@@ -283,11 +321,11 @@ export function classifyStoryCategory(
     }
   }
 
-  // Override Threshold: only override feed baseline when winner beats baseline by >= 2.0 pts
+  // Override Threshold: switch away from feed baseline when vetoed (< 0) or winner clearly beats baseline
   let finalCat: PrimaryDeskCategory;
   if (baseline) {
     const baselineScore = scores[baseline];
-    if (bestCat !== baseline && bestScore - baselineScore >= 2.0) {
+    if (bestCat !== baseline && (baselineScore < 0 || bestScore - baselineScore >= 1.5)) {
       finalCat = bestCat;
     } else {
       finalCat = baseline;

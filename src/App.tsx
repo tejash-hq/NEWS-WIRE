@@ -24,9 +24,10 @@ import {
   processNewsRiver,
   matchesDeskSubFilter,
   getPublisherMeta,
-  isEnglishOnlyItem,
   applyFloodGuardPacing,
+  isValidEditorialNewsItem,
 } from './lib/storyIntelligence';
+import { classifyStoryCategory } from './lib/categoryClassifier';
 import { matchesTickerSymbol } from './lib/tickerIntelligence';
 import { speechController } from './lib/speechController';
 import {
@@ -83,15 +84,32 @@ function loadCachedRiverItems(): NewsItem[] {
     if (!raw) return INITIAL_NEWS_RIVER;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const valid = parsed.filter(
-        (it): it is NewsItem =>
-          Boolean(it) &&
-          typeof it.id === 'string' &&
-          !isMockNewsItem(it.id) &&
-          typeof it.title === 'string' &&
-          typeof it.publishedAt === 'string' &&
-          isEnglishOnlyItem(it)
-      );
+      const valid = parsed
+        .filter(
+          (it): it is NewsItem =>
+            Boolean(it) &&
+            typeof it.id === 'string' &&
+            !isMockNewsItem(it.id) &&
+            typeof it.title === 'string' &&
+            typeof it.publishedAt === 'string' &&
+            isValidEditorialNewsItem(it)
+        )
+        .map((it) => {
+          const classified = classifyStoryCategory({
+            title: it.title,
+            summary: it.summary,
+            defaultCat: it.category,
+            source: it.source,
+            subCategory: it.subCategory,
+            location: it.location,
+            isLockedFeed: !it.isGoogleNews,
+          });
+          return {
+            ...it,
+            category: classified.category,
+            subCategory: classified.subCategory ?? it.subCategory,
+          };
+        });
       if (valid.length > 0) return valid;
     }
   } catch {
