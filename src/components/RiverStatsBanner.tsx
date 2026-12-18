@@ -35,6 +35,10 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
   const activeFeeds = sourceHealth.filter(
     (s) => s.status === 'live' || s.status === 'failover'
   ).length;
+  const healedFeeds = sourceHealth.filter(
+    (s) => s.healedViaLiveSearch || s.status === 'failover'
+  ).length;
+  const staleFeeds = sourceHealth.filter((s) => s.status === 'stale').length;
   const totalFeeds = sourceHealth.length;
   const syncLabel = lastSyncTime
     ? lastSyncTime.includes('IST')
@@ -129,7 +133,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
         <button
           onClick={onOpenSourceStatus}
           className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-t-2 border-t-[var(--accent-positive)] hover:bg-[var(--bg-hover)] rounded-xl p-2.5 sm:px-3.5 sm:py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer theme-surface min-w-0"
-          title="Open Source Directory & publisher mute desk"
+          title="Open Source Directory, wire freshness telemetry & publisher mute desk"
         >
           <div className="min-w-0">
             <div className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)] truncate">
@@ -141,6 +145,8 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
               </span>
               <span className="font-body text-[10px] sm:text-[11px] font-semibold tabular-nums text-[var(--accent-positive)] truncate">
                 {syncLabel}
+                {healedFeeds > 0 ? ` · ${healedFeeds} healed` : ''}
+                {staleFeeds > 0 ? ` · ${staleFeeds} stale` : ''}
               </span>
             </div>
           </div>

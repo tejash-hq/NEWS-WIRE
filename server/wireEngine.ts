@@ -16,11 +16,11 @@ import {
 } from '../src/types.js';
 import {
   classifyStrictUrgency,
-  normalizeCategory,
   NON_ENGLISH_SCRIPT_REGEX,
   isEnglishOnlyItem,
   getPublisherMeta,
 } from '../src/lib/storyIntelligence.js';
+import { classifyStoryCategory } from '../src/lib/categoryClassifier.js';
 import {
   extractDomainFromUrl,
   normalizeCustomFeedDefinition,
@@ -32,16 +32,16 @@ import { FREE_RSS_FEEDS, FeedConfig } from './feeds.js';
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 
 // High-velocity wire capacity & tiered conditional polling
-export const MAX_RIVER_ITEMS = 6000;
-export const FAST_ITEMS_PER_FEED = 120;
-export const GENERAL_ITEMS_PER_FEED = 120;
-export const FEED_CHUNK_SIZE = 30;
+export const MAX_RIVER_ITEMS = 8000;
+export const FAST_ITEMS_PER_FEED = 150;
+export const GENERAL_ITEMS_PER_FEED = 150;
+export const FEED_CHUNK_SIZE = 45;
 export const FEED_TIMEOUT_MS = 3800;
 const MAX_FEED_BYTES = 2 * 1024 * 1024; // 2 MB cap on fetched XML payloads
-const FAST_TIER_TTL_MS = 45 * 1000;
+const FAST_TIER_TTL_MS = 35 * 1000;
 const GENERAL_TIER_TTL_MS = 3 * 60 * 1000;
-const BACKGROUND_SYNC_INTERVAL_MS = 45 * 1000;
-const STALE_TRIGGER_MS = 45 * 1000;
+const BACKGROUND_SYNC_INTERVAL_MS = 35 * 1000;
+const STALE_TRIGGER_MS = 35 * 1000;
 const PERSIST_DEBOUNCE_MS = 12 * 1000;
 
 const FAST_TIER_CATEGORIES = new Set<NewsCategory>([
@@ -64,6 +64,8 @@ const BROWSER_HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
   Accept: 'application/rss+xml, application/xml, text/xml, application/atom+xml;q=0.9, */*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.9',
+  'Cache-Control': 'no-cache, max-age=0',
+  Pragma: 'no-cache',
 };
 
 const rssParser = new Parser({
@@ -73,6 +75,9 @@ const rssParser = new Parser({
     item: [
       ['source', 'rssSource'],
       ['content:encoded', 'contentEncoded'],
+      ['dc:date', 'dcDate'],
+      ['atom:updated', 'atomUpdated'],
+      ['published', 'atomPublished'],
     ],
   },
 });
@@ -183,6 +188,11 @@ let hasLiveRssLoaded = false;
 let lastSyncTime: string | null = null;
 let lastSyncCompletedMs = 0;
 
+// Preserved publish timestamps for undated RSS items & per-batch telemetry tracking
+const knownItemPublishedAt = new Map<string, string>();
+const undatedNewsItems = new WeakSet<NewsItem>();
+const batchDuplicateRatioPct = new WeakMap<NewsItem[], number>();
+
 interface DiskWireStore {
   savedAt: string;
   lastSyncTime: string | null;
@@ -200,11 +210,25 @@ function loadDiskStore(): void {
       const loadedLive = parsed.riverItems
         .filter((item): item is NewsItem => Boolean(item && item.id && item.title))
         .filter((item) => !isMockNewsItem(item.id) && isEnglishOnlyItem(item))
-        .map((item) => ({
-          ...item,
-          category: normalizeCategory(item),
-          url: sanitizeArticleUrl(item.url),
-        }))
+        .map((item) => {
+          const classified = classifyStoryCategory({
+            title: item.title,
+            summary: item.summary,
+            defaultCat: item.category,
+            source: item.source,
+            subCategory: item.subCategory,
+            location: item.location,
+          });
+          if (item.publishedAt) {
+            knownItemPublishedAt.set(item.id, item.publishedAt);
+          }
+          return {
+            ...item,
+            category: classified.category,
+            subCategory: classified.subCategory ?? item.subCategory,
+            url: sanitizeArticleUrl(item.url),
+          };
+        })
         .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())
         .slice(0, MAX_RIVER_ITEMS);
 
@@ -226,10 +250,21 @@ loadDiskStore();
 
 // Only fall back to INITIAL_NEWS_RIVER if disk cache is empty and zero live RSS items have loaded yet
 if (riverItems.length === 0) {
-  riverItems = INITIAL_NEWS_RIVER.map((item) => ({
-    ...item,
-    category: normalizeCategory(item),
-  }));
+  riverItems = INITIAL_NEWS_RIVER.map((item) => {
+    const classified = classifyStoryCategory({
+      title: item.title,
+      summary: item.summary,
+      defaultCat: item.category,
+      source: item.source,
+      subCategory: item.subCategory,
+      location: item.location,
+    });
+    return {
+      ...item,
+      category: classified.category,
+      subCategory: classified.subCategory ?? item.subCategory,
+    };
+  });
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -527,125 +562,6 @@ function getFeedCacheTtl(category: NewsCategory, tier?: 'fast' | 'general'): num
   return FAST_TIER_CATEGORIES.has(category) ? FAST_TIER_TTL_MS : GENERAL_TIER_TTL_MS;
 }
 
-function matchesKeyword(text: string, kw: string): boolean {
-  const escaped = kw.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
-  const regex = new RegExp(`(?:^|[^a-zA-Z0-9])${escaped}(?:$|[^a-zA-Z0-9])`, 'i');
-  return regex.test(text);
-}
-
-function detectStoryCategory(title: string, summary = '', defaultCat?: NewsCategory): NewsCategory {
-  const text = `${title} ${summary}`.toLowerCase();
-
-  if (
-    matchesKeyword(text, 'cinema') || matchesKeyword(text, 'movie') || matchesKeyword(text, 'movies') ||
-    matchesKeyword(text, 'bollywood') || matchesKeyword(text, 'hollywood') || matchesKeyword(text, 'tollywood') ||
-    matchesKeyword(text, 'kollywood') || matchesKeyword(text, 'mollywood') || matchesKeyword(text, 'ott') ||
-    matchesKeyword(text, 'netflix') || matchesKeyword(text, 'prime video') || matchesKeyword(text, 'hotstar') ||
-    matchesKeyword(text, 'jiocinema') || matchesKeyword(text, 'box office') || matchesKeyword(text, 'trailer') ||
-    matchesKeyword(text, 'teaser') || matchesKeyword(text, 'actor') || matchesKeyword(text, 'actress') ||
-    matchesKeyword(text, 'director') || matchesKeyword(text, 'film') || matchesKeyword(text, 'films') ||
-    matchesKeyword(text, 'starring') || matchesKeyword(text, 'release date') || matchesKeyword(text, 'filmfare') ||
-    matchesKeyword(text, 'oscar') || matchesKeyword(text, 'oscars') || matchesKeyword(text, 'cannes') ||
-    matchesKeyword(text, 'pinkvilla') || matchesKeyword(text, 'imdb') || matchesKeyword(text, 'celebrity') ||
-    matchesKeyword(text, 'starrer') || matchesKeyword(text, 'showbiz') || matchesKeyword(text, 'entertainment') ||
-    matchesKeyword(text, 'series') || matchesKeyword(text, 'season') || matchesKeyword(text, 'premiere') ||
-    matchesKeyword(text, 'blockbuster') || matchesKeyword(text, 'shah rukh') || matchesKeyword(text, 'srk') ||
-    matchesKeyword(text, 'salman') || matchesKeyword(text, 'prabhas') || matchesKeyword(text, 'ranbir') ||
-    matchesKeyword(text, 'vijay') || matchesKeyword(text, 'ajith') || matchesKeyword(text, 'allu arjun') ||
-    matchesKeyword(text, 'ram charan') || matchesKeyword(text, 'deepika') || matchesKeyword(text, 'alia')
-  ) {
-    return 'entertainment';
-  }
-
-  if (
-    matchesKeyword(text, 'cricket') || matchesKeyword(text, 'ipl') || matchesKeyword(text, 'bcci') ||
-    matchesKeyword(text, 't20') || matchesKeyword(text, 'wicket') || matchesKeyword(text, 'runs') ||
-    matchesKeyword(text, 'kohli') || matchesKeyword(text, 'rohit') || matchesKeyword(text, 'bumrah') ||
-    matchesKeyword(text, 'football') || matchesKeyword(text, 'soccer') || matchesKeyword(text, 'messi') ||
-    matchesKeyword(text, 'ronaldo') || matchesKeyword(text, 'champions league') || matchesKeyword(text, 'premier league') ||
-    matchesKeyword(text, 'formula 1') || matchesKeyword(text, 'f1') || matchesKeyword(text, 'grand prix') ||
-    matchesKeyword(text, 'tennis') || matchesKeyword(text, 'wimbledon') || matchesKeyword(text, 'grand slam') ||
-    matchesKeyword(text, 'djokovic') || matchesKeyword(text, 'alcaraz') || matchesKeyword(text, 'federer') ||
-    matchesKeyword(text, 'basketball') || matchesKeyword(text, 'nba') || matchesKeyword(text, 'badminton') ||
-    matchesKeyword(text, 'hockey') || matchesKeyword(text, 'golf') || matchesKeyword(text, 'olympics') ||
-    matchesKeyword(text, 'tournament') || matchesKeyword(text, 'championship') || matchesKeyword(text, 'match')
-  ) {
-    return 'sports';
-  }
-
-  if (
-    matchesKeyword(text, 'iran') || matchesKeyword(text, 'israel') || matchesKeyword(text, 'gaza') ||
-    matchesKeyword(text, 'strike') || matchesKeyword(text, 'strikes') || matchesKeyword(text, 'military') ||
-    matchesKeyword(text, 'missile') || matchesKeyword(text, 'war') || matchesKeyword(text, 'conflict') ||
-    matchesKeyword(text, 'defense') || matchesKeyword(text, 'ceasefire') || matchesKeyword(text, 'weapons') ||
-    matchesKeyword(text, 'un') || matchesKeyword(text, 'united nations') || matchesKeyword(text, 'diplomacy') ||
-    matchesKeyword(text, 'embassy') || matchesKeyword(text, 'sanctions') || matchesKeyword(text, 'white house') ||
-    matchesKeyword(text, 'kremlin') || matchesKeyword(text, 'ramming') || matchesKeyword(text, 'attack') ||
-    matchesKeyword(text, 'police') || matchesKeyword(text, 'manhunt') || matchesKeyword(text, 'suspect') ||
-    matchesKeyword(text, 'crime') || matchesKeyword(text, 'arrest') || matchesKeyword(text, 'protest') ||
-    matchesKeyword(text, 'berlin') || matchesKeyword(text, 'germany') || matchesKeyword(text, 'ukraine') ||
-    matchesKeyword(text, 'russia') || matchesKeyword(text, 'china')
-  ) {
-    return 'world';
-  }
-
-  if (
-    matchesKeyword(text, 'ai') || matchesKeyword(text, 'artificial intelligence') || matchesKeyword(text, 'semiconductor') ||
-    matchesKeyword(text, 'chip') || matchesKeyword(text, 'nvidia') || matchesKeyword(text, 'processor') ||
-    matchesKeyword(text, 'intel') || matchesKeyword(text, 'tsmc') || matchesKeyword(text, 'cybersecurity') ||
-    matchesKeyword(text, 'hacker') || matchesKeyword(text, 'software') || matchesKeyword(text, 'quantum') ||
-    matchesKeyword(text, 'app') || matchesKeyword(text, 'iphone') || matchesKeyword(text, 'smartphone')
-  ) {
-    return 'tech';
-  }
-
-  if (defaultCat === 'india_markets' || defaultCat === 'global_business') {
-    return defaultCat;
-  }
-
-  if (
-    matchesKeyword(text, 'sensex') || matchesKeyword(text, 'nifty') || matchesKeyword(text, 'rbi') ||
-    matchesKeyword(text, 'sebi') || matchesKeyword(text, 'rupee') || matchesKeyword(text, 'bse') ||
-    matchesKeyword(text, 'nse') || matchesKeyword(text, 'dalal street') || matchesKeyword(text, 'moneycontrol') ||
-    matchesKeyword(text, 'livemint') || matchesKeyword(text, 'ndtv profit')
-  ) {
-    return 'india_markets';
-  }
-
-  if (
-    matchesKeyword(text, 'wall street') || matchesKeyword(text, 'fed rate') || matchesKeyword(text, 'nasdaq') ||
-    matchesKeyword(text, 's&p 500') || matchesKeyword(text, 'dow jones') || matchesKeyword(text, 'brent crude') ||
-    matchesKeyword(text, 'central bank') || matchesKeyword(text, 'inflation') || matchesKeyword(text, 'gdp') ||
-    matchesKeyword(text, 'quarterly results') || matchesKeyword(text, 'earnings') || matchesKeyword(text, 'ipo') ||
-    matchesKeyword(text, 'treasury') || matchesKeyword(text, 'bonds') || matchesKeyword(text, 'stocks') ||
-    matchesKeyword(text, 'stock market') || matchesKeyword(text, 'banking')
-  ) {
-    return defaultCat === 'india' ? 'india_markets' : 'global_business';
-  }
-
-  if (
-    matchesKeyword(text, 'nasa') || matchesKeyword(text, 'isro') || matchesKeyword(text, 'jwst') ||
-    matchesKeyword(text, 'spacecraft') || matchesKeyword(text, 'exoplanet') || matchesKeyword(text, 'mars') ||
-    matchesKeyword(text, 'telescope') || matchesKeyword(text, 'rocket') || matchesKeyword(text, 'satellite') ||
-    matchesKeyword(text, 'healthcare') || matchesKeyword(text, 'pharma') || matchesKeyword(text, 'vaccine') ||
-    matchesKeyword(text, 'climate') || matchesKeyword(text, 'renewable energy') || matchesKeyword(text, 'physics') ||
-    matchesKeyword(text, 'astronomy')
-  ) {
-    return 'science';
-  }
-
-  if (
-    matchesKeyword(text, 'election') || matchesKeyword(text, 'parliament') || matchesKeyword(text, 'prime minister') ||
-    matchesKeyword(text, 'president') || matchesKeyword(text, 'governor') || matchesKeyword(text, 'congress') ||
-    matchesKeyword(text, 'senate') || matchesKeyword(text, 'voting') || matchesKeyword(text, 'bill') ||
-    matchesKeyword(text, 'supreme court') || matchesKeyword(text, 'cabinet') || matchesKeyword(text, 'pib')
-  ) {
-    return 'politics';
-  }
-
-  return defaultCat && defaultCat !== 'all' ? defaultCat : 'world';
-}
-
 export function formatISTTimestamp(dateInput?: string | Date): string {
   let d: Date;
   if (dateInput) {
@@ -836,9 +752,22 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
   return { sourceName: sourceName || fallbackSource, cleanTitle };
 }
 
+function getRawRssItemTimestampMs(rawItem: any): number | null {
+  const rawDate =
+    rawItem?.pubDate ||
+    rawItem?.isoDate ||
+    rawItem?.dcDate ||
+    rawItem?.atomPublished ||
+    rawItem?.atomUpdated;
+  if (!rawDate) return null;
+  const ms = new Date(rawDate).getTime();
+  return Number.isFinite(ms) && !Number.isNaN(ms) && ms > 0 ? ms : null;
+}
+
 export function parseRssItemsToNews(
   rawItems: any[],
   feedConfig: {
+    id?: string;
     category: NewsCategory;
     subCategory?: string;
     defaultSource: string;
@@ -856,17 +785,19 @@ export function parseRssItemsToNews(
       ? FAST_ITEMS_PER_FEED
       : GENERAL_ITEMS_PER_FEED;
 
-  // Sort items newest-first BEFORE slicing so feeds not pre-sorted descending never drop latest breaking news
+  // Sort items newest-first BEFORE slicing so poorly ordered XML feeds never drop latest breaking news
   const sortedRawItems = [...rawItems].sort((a, b) => {
-    const ta = a?.pubDate || a?.isoDate ? new Date(a.pubDate || a.isoDate).getTime() : 0;
-    const tb = b?.pubDate || b?.isoDate ? new Date(b.pubDate || b.isoDate).getTime() : 0;
-    const validA = Number.isFinite(ta) ? ta : 0;
-    const validB = Number.isFinite(tb) ? tb : 0;
+    const validA = getRawRssItemTimestampMs(a) ?? 0;
+    const validB = getRawRssItemTimestampMs(b) ?? 0;
     return validB - validA;
   });
 
   const nowMs = Date.now();
   const maxFutureMs = nowMs + 10 * 60 * 1000;
+  let undatedFallbackIndex = 0;
+  let duplicateCandidates = 0;
+  let processedCandidates = 0;
+  const seenBatchIds = new Set<string>();
 
   for (const item of sortedRawItems.slice(0, tierLimit)) {
     if (!item.title) continue;
@@ -909,18 +840,6 @@ export function parseRssItemsToNews(
       fullContentText = `${fullContentText.substring(0, 2497).trimEnd()}…`;
     }
 
-    const parsedPub =
-      item.pubDate || item.isoDate ? new Date(item.pubDate || item.isoDate) : new Date(nowMs);
-    const rawPubMs = parsedPub.getTime();
-    // Clamp clock-skewed future timestamps (>10m ahead) so broken feeds cannot pin stale dispatches at the top
-    const validPubDate =
-      !Number.isFinite(rawPubMs) || Number.isNaN(rawPubMs)
-        ? new Date(nowMs)
-        : rawPubMs > maxFutureMs
-        ? new Date(nowMs)
-        : parsedPub;
-    const timestamp = formatISTTimestamp(validPubDate);
-
     // Deterministic SHA-256 RSS ID (stable across restarts, bookmarks, and re-syncs)
     const normalizedCleanTitle = cleanTitle.toLowerCase().replace(/\s+/g, ' ').trim();
     const canonicalSource = sourceName.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -930,11 +849,51 @@ export function parseRssItemsToNews(
       .digest('hex');
     const itemId = `rss-${hash.slice(0, 20)}`;
 
+    processedCandidates++;
+    if (seenBatchIds.has(itemId) || knownItemPublishedAt.has(itemId)) {
+      duplicateCandidates++;
+    }
+    seenBatchIds.add(itemId);
+
+    const parsedRawMs = getRawRssItemTimestampMs(item);
+    let validPubDate: Date;
+    let isUndated = false;
+
+    if (parsedRawMs === null) {
+      isUndated = true;
+      const preservedIso = knownItemPublishedAt.get(itemId);
+      if (preservedIso) {
+        const preservedDate = new Date(preservedIso);
+        validPubDate = Number.isNaN(preservedDate.getTime())
+          ? new Date(nowMs - (6 * 60 + undatedFallbackIndex * 15) * 60 * 1000)
+          : preservedDate;
+      } else {
+        // Stagger undated RSS items safely in the past so static XML feeds never spoof "just published"
+        validPubDate = new Date(nowMs - (6 * 60 + undatedFallbackIndex * 15) * 60 * 1000);
+        undatedFallbackIndex++;
+      }
+    } else if (parsedRawMs > maxFutureMs) {
+      // Clamp clock-skewed future timestamps (>10m ahead) so broken feeds cannot pin stale dispatches at top
+      validPubDate = new Date(nowMs);
+    } else {
+      validPubDate = new Date(parsedRawMs);
+    }
+
+    const timestamp = formatISTTimestamp(validPubDate);
     const cleanUrl = sanitizeArticleUrl(item.link);
-    const realCategory = detectStoryCategory(cleanTitle, summaryText, feedConfig.category);
+    const classified = classifyStoryCategory({
+      title: cleanTitle,
+      summary: summaryText,
+      defaultCat: feedConfig.category,
+      feedId: feedConfig.id,
+      source: sourceName,
+      subCategory: feedConfig.subCategory,
+    });
+    const realCategory = classified.category;
+    const resolvedSubCategory = classified.subCategory;
     const strictUrgency = classifyStrictUrgency(cleanTitle, summaryText, realCategory);
 
-    items.push({
+    const builtItem: NewsItem = {
       id: itemId,
       timestamp,
       publishedAt: validPubDate.toISOString(),
@@ -942,7 +901,7 @@ export function parseRssItemsToNews(
       summary: summaryText || cleanTitle,
       fullContent: fullContentText || summaryText || cleanTitle,
       category: realCategory,
-      subCategory: feedConfig.subCategory,
+      subCategory: resolvedSubCategory,
       source: sourceName,
       url: cleanUrl,
       urgency: strictUrgency,
@@ -955,7 +914,7 @@ export function parseRssItemsToNews(
       ],
       tags: [
         realCategory,
-        ...(feedConfig.subCategory ? [feedConfig.subCategory] : []),
+        ...(resolvedSubCategory ? [resolvedSubCategory] : []),
         sourceName.replace(/\s+/g, ''),
         isGoogleAggregated ? 'GoogleNews' : 'DirectWire',
       ],
@@ -967,8 +926,18 @@ export function parseRssItemsToNews(
           : 'Global',
       isNew: true,
       isGoogleNews: isGoogleAggregated,
-    });
+    };
+
+    if (isUndated) {
+      undatedNewsItems.add(builtItem);
+    }
+    items.push(builtItem);
   }
+
+  batchDuplicateRatioPct.set(
+    items,
+    processedCandidates > 0 ? Math.round((duplicateCandidates / processedCandidates) * 100) : 0
+  );
 
   return items;
 }
@@ -994,6 +963,9 @@ export function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true):
 
   const uniqueNew: NewsItem[] = [];
   for (const item of validIncoming) {
+    if (!knownItemPublishedAt.has(item.id) && item.publishedAt) {
+      knownItemPublishedAt.set(item.id, item.publishedAt);
+    }
     const pairKey = normalizePair(item);
     if (existingIds.has(item.id) || existingTitleSourcePairs.has(pairKey)) continue;
     existingIds.add(item.id);
@@ -1038,10 +1010,114 @@ function recordConditionalAndLatency(
   });
 }
 
+interface FeedFreshnessTelemetry {
+  newestPublishedAt: string | null;
+  newestAgeMinutes: number | null;
+  freshnessTier: NonNullable<SourceHealthEntry['freshnessTier']>;
+  isStaleOrEmpty: boolean;
+  duplicateRatioPct: number;
+}
+
+function computeFeedFreshnessTelemetry(
+  items: NewsItem[],
+  feedConfig: Pick<FeedConfig, 'category' | 'tier'>,
+  nowMs = Date.now(),
+  overrideDuplicatePct?: number
+): FeedFreshnessTelemetry {
+  const duplicateRatioPct =
+    typeof overrideDuplicatePct === 'number'
+      ? overrideDuplicatePct
+      : batchDuplicateRatioPct.get(items) ?? 0;
+
+  if (!items || items.length === 0) {
+    return {
+      newestPublishedAt: null,
+      newestAgeMinutes: null,
+      freshnessTier: 'empty',
+      isStaleOrEmpty: true,
+      duplicateRatioPct,
+    };
+  }
+
+  let newestMs = -1;
+  for (const item of items) {
+    if (undatedNewsItems.has(item)) continue;
+    const ms = new Date(item.publishedAt).getTime();
+    if (!Number.isNaN(ms) && ms > newestMs) {
+      newestMs = ms;
+    }
+  }
+
+  if (newestMs <= 0) {
+    return {
+      newestPublishedAt: null,
+      newestAgeMinutes: null,
+      freshnessTier: 'stale',
+      isStaleOrEmpty: true,
+      duplicateRatioPct,
+    };
+  }
+
+  const ageMinutes = Math.max(0, Math.round((nowMs - newestMs) / 60000));
+  const isFastTier = feedConfig.tier === 'fast' || FAST_TIER_CATEGORIES.has(feedConfig.category);
+  const staleLimitMinutes = isFastTier ? 360 : 720;
+
+  let freshnessTier: NonNullable<SourceHealthEntry['freshnessTier']>;
+  if (ageMinutes <= 30) {
+    freshnessTier = 'hot';
+  } else if (ageMinutes <= 180) {
+    freshnessTier = 'fresh';
+  } else if (ageMinutes > staleLimitMinutes) {
+    freshnessTier = 'stale';
+  } else {
+    freshnessTier = 'aging';
+  }
+
+  return {
+    newestPublishedAt: new Date(newestMs).toISOString(),
+    newestAgeMinutes: ageMinutes,
+    freshnessTier,
+    isStaleOrEmpty: freshnessTier === 'stale',
+    duplicateRatioPct,
+  };
+}
+
+function mergeRecoveredItems(primary: NewsItem[], recovered: NewsItem[]): NewsItem[] {
+  const byId = new Map<string, NewsItem>();
+  for (const item of recovered) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  for (const item of primary) {
+    if (item?.id && !byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  );
+}
+
+async function fetchGoogleDomainRecovery(
+  feedConfig: FeedConfig,
+  recoveryWindow: '6h' | '12h',
+  timeoutMs: number
+): Promise<NewsItem[]> {
+  const recoveryUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+    `site:${feedConfig.domain} when:${recoveryWindow}`
+  )}&hl=en-IN&gl=IN&ceid=IN:en`;
+  const res = await fetchXmlWithTimeout(recoveryUrl, Math.max(timeoutMs, 4800));
+  if (res.status >= 400 || !res.xml) {
+    throw new Error(`Recovery HTTP ${res.status}`);
+  }
+  const parsed = await rssParser.parseString(res.xml);
+  return parseRssItemsToNews(parsed.items || [], feedConfig, true);
+}
+
 async function fetchSingleFeedConfig(
   feedConfig: FeedConfig,
   forceRefresh: boolean,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  recoveryWindow: '6h' | '12h' = '6h'
 ): Promise<NewsItem[]> {
   const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier);
   const cached = feedMemoryCache.get(feedConfig.id);
@@ -1052,7 +1128,11 @@ async function fetchSingleFeedConfig(
   const startTime = Date.now();
   const effectiveTimeout = feedConfig.timeoutMs || FEED_TIMEOUT_MS;
   const condMeta = feedConditionalMeta.get(feedConfig.id);
-  let usedFailover = false;
+  const canSelfHealDomain =
+    !feedConfig.isGoogleNews &&
+    !feedConfig.isCustom &&
+    Boolean(feedConfig.domain) &&
+    feedConfig.domain !== 'news.google.com';
 
   if (feedConfig.isCustom) {
     const check = await validateCustomFeedUrl(feedConfig.url);
@@ -1069,6 +1149,11 @@ async function fetchSingleFeedConfig(
         error: check.reason,
         isGoogleNews: Boolean(feedConfig.isGoogleNews),
         isCustom: true,
+        newestPublishedAt: null,
+        newestAgeMinutes: null,
+        freshnessTier: 'empty',
+        healedViaLiveSearch: false,
+        duplicateRatioPct: 0,
       });
       return [];
     }
@@ -1127,113 +1212,137 @@ async function fetchSingleFeedConfig(
           result = fallbackAttempt;
         }
       } catch {
-        // Proceed to failover/error handling below
+        // Proceed to cache-bust / self-healing below
       }
     }
 
-    if (result.notModified && cached) {
-      const latencyMs = Date.now() - startTime;
-      const safeCached = result.items;
-      feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: safeCached });
-      recordConditionalAndLatency(feedConfig.id, latencyMs, result.etag, result.lastModified);
-      sourceHealthMap.set(feedConfig.id, {
-        id: feedConfig.id,
-        name: feedConfig.defaultSource,
-        domain: feedConfig.domain,
-        category: feedConfig.category,
-        status: 'live',
-        itemCount: safeCached.length,
-        lastFetchedAt: formatISTTimestamp(new Date()),
-        latencyMs,
-        isGoogleNews: Boolean(feedConfig.isGoogleNews),
-        isCustom: Boolean(feedConfig.isCustom),
-      });
-      return safeCached;
-    }
-
-    if ((result.status === 403 || result.status === 429) && !feedConfig.isGoogleNews && !feedConfig.isCustom) {
-      usedFailover = true;
-      const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
-        feedConfig.domain
-      )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
-      const failoverRes = await fetchXmlWithTimeout(failoverUrl, effectiveTimeout);
-      if (failoverRes.status >= 400) {
-        throw new Error(`HTTP ${result.status} (failover HTTP ${failoverRes.status})`);
-      }
-      const parsedFailover = await rssParser.parseString(failoverRes.xml);
-      const failoverItems = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
-      const latencyMs = Date.now() - startTime;
-      feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: failoverItems });
-      recordConditionalAndLatency(feedConfig.id, latencyMs);
-      sourceHealthMap.set(feedConfig.id, {
-        id: feedConfig.id,
-        name: feedConfig.defaultSource,
-        domain: feedConfig.domain,
-        category: feedConfig.category,
-        status: 'failover',
-        itemCount: failoverItems.length,
-        lastFetchedAt: formatISTTimestamp(new Date()),
-        latencyMs,
-        isGoogleNews: true,
-        isCustom: Boolean(feedConfig.isCustom),
-      });
-      return failoverItems;
-    }
-
-    if (result.status >= 400) {
+    if (result.status >= 400 && !result.notModified) {
       throw new Error(`HTTP ${result.status}`);
     }
 
+    let finalItems = result.items;
+    let finalTelemetry = computeFeedFreshnessTelemetry(finalItems, feedConfig, nowMs);
+    let healedViaLiveSearch = false;
+
+    // Self-Healing Stage 1: If direct XML is empty or stale, retry once with cache-busting query param
+    if (canSelfHealDomain && finalTelemetry.isStaleOrEmpty) {
+      try {
+        const sep = feedConfig.url.includes('?') ? '&' : '?';
+        const cacheBustedUrl = `${feedConfig.url}${sep}_cb=${Math.floor(Date.now() / 60000)}`;
+        const cbResult = await tryParseDirectUrl(cacheBustedUrl, false);
+        if (!cbResult.notModified && cbResult.status < 400 && cbResult.items.length > 0) {
+          const cbTelemetry = computeFeedFreshnessTelemetry(cbResult.items, feedConfig, nowMs);
+          if (
+            !cbTelemetry.isStaleOrEmpty ||
+            (cbTelemetry.newestAgeMinutes !== null &&
+              (finalTelemetry.newestAgeMinutes === null ||
+                cbTelemetry.newestAgeMinutes < finalTelemetry.newestAgeMinutes))
+          ) {
+            result = cbResult;
+            finalItems = cbResult.items;
+            finalTelemetry = cbTelemetry;
+          }
+        }
+      } catch {
+        // Continue to live Google News domain recovery
+      }
+    }
+
+    // Self-Healing Stage 2: If still stale or empty, auto-heal via live Google News Domain Recovery
+    if (canSelfHealDomain && finalTelemetry.isStaleOrEmpty) {
+      try {
+        const recoveredItems = await fetchGoogleDomainRecovery(
+          feedConfig,
+          recoveryWindow,
+          effectiveTimeout
+        );
+        if (recoveredItems.length > 0) {
+          const merged = mergeRecoveredItems(finalItems, recoveredItems);
+          const mergedTelemetry = computeFeedFreshnessTelemetry(
+            merged,
+            feedConfig,
+            nowMs,
+            batchDuplicateRatioPct.get(recoveredItems) ?? finalTelemetry.duplicateRatioPct
+          );
+          finalItems = merged;
+          finalTelemetry = mergedTelemetry;
+          healedViaLiveSearch = true;
+        }
+      } catch {
+        // Keep honest stale status below
+      }
+    }
+
     const latencyMs = Date.now() - startTime;
-    feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: result.items });
+    feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: finalItems });
     recordConditionalAndLatency(feedConfig.id, latencyMs, result.etag, result.lastModified);
+
+    const status: SourceHealthEntry['status'] = finalTelemetry.isStaleOrEmpty
+      ? 'stale'
+      : healedViaLiveSearch
+      ? 'failover'
+      : 'live';
+
     sourceHealthMap.set(feedConfig.id, {
       id: feedConfig.id,
       name: feedConfig.defaultSource,
       domain: feedConfig.domain,
       category: feedConfig.category,
-      status: 'live',
-      itemCount: result.items.length,
+      status,
+      itemCount: finalItems.length,
       lastFetchedAt: formatISTTimestamp(new Date()),
       latencyMs,
-      isGoogleNews: Boolean(feedConfig.isGoogleNews),
+      isGoogleNews: Boolean(feedConfig.isGoogleNews) || healedViaLiveSearch,
       isCustom: Boolean(feedConfig.isCustom),
+      newestPublishedAt: finalTelemetry.newestPublishedAt,
+      newestAgeMinutes: finalTelemetry.newestAgeMinutes,
+      freshnessTier: finalTelemetry.freshnessTier,
+      healedViaLiveSearch,
+      duplicateRatioPct: finalTelemetry.duplicateRatioPct,
     });
-    return result.items;
+    return finalItems;
   } catch (err: any) {
     const msg = err?.message || 'Feed timeout or parse failure';
-    if (!usedFailover && !feedConfig.isGoogleNews && !feedConfig.isCustom && /\b(403|429)\b/.test(msg)) {
+
+    if (canSelfHealDomain) {
       try {
-        const failoverUrl = `https://news.google.com/rss/search?q=site:${encodeURIComponent(
-          feedConfig.domain
-        )}+when:3h&hl=en-IN&gl=IN&ceid=IN:en`;
-        const failoverRes = await fetchXmlWithTimeout(failoverUrl, effectiveTimeout);
-        if (failoverRes.status < 400) {
-          const parsedFailover = await rssParser.parseString(failoverRes.xml);
-          const items = parseRssItemsToNews(parsedFailover.items || [], feedConfig, true);
+        const recoveredItems = await fetchGoogleDomainRecovery(
+          feedConfig,
+          recoveryWindow,
+          effectiveTimeout
+        );
+        if (recoveredItems.length > 0) {
           const latencyMs = Date.now() - startTime;
-          feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items });
+          const telemetry = computeFeedFreshnessTelemetry(recoveredItems, feedConfig, nowMs);
+          feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: recoveredItems });
           recordConditionalAndLatency(feedConfig.id, latencyMs);
           sourceHealthMap.set(feedConfig.id, {
             id: feedConfig.id,
             name: feedConfig.defaultSource,
             domain: feedConfig.domain,
             category: feedConfig.category,
-            status: 'failover',
-            itemCount: items.length,
+            status: telemetry.isStaleOrEmpty ? 'stale' : 'failover',
+            itemCount: recoveredItems.length,
             lastFetchedAt: formatISTTimestamp(new Date()),
             latencyMs,
+            error: msg.slice(0, 90),
             isGoogleNews: true,
             isCustom: Boolean(feedConfig.isCustom),
+            newestPublishedAt: telemetry.newestPublishedAt,
+            newestAgeMinutes: telemetry.newestAgeMinutes,
+            freshnessTier: telemetry.freshnessTier,
+            healedViaLiveSearch: true,
+            duplicateRatioPct: telemetry.duplicateRatioPct,
           });
-          return items;
+          return recoveredItems;
         }
       } catch {
-        // Proceed to error status below
+        // Proceed to honest error telemetry below
       }
     }
 
     const safeCached = (cached?.items || []).filter((item) => isEnglishOnlyItem(item));
+    const cachedTelemetry = computeFeedFreshnessTelemetry(safeCached, feedConfig, nowMs);
     const latencyMs = Date.now() - startTime;
     recordConditionalAndLatency(feedConfig.id, latencyMs);
     sourceHealthMap.set(feedConfig.id, {
@@ -1248,6 +1357,11 @@ async function fetchSingleFeedConfig(
       error: msg.slice(0, 90),
       isGoogleNews: Boolean(feedConfig.isGoogleNews),
       isCustom: Boolean(feedConfig.isCustom),
+      newestPublishedAt: cachedTelemetry.newestPublishedAt,
+      newestAgeMinutes: cachedTelemetry.newestAgeMinutes,
+      freshnessTier: cachedTelemetry.freshnessTier,
+      healedViaLiveSearch: false,
+      duplicateRatioPct: cachedTelemetry.duplicateRatioPct,
     });
     return safeCached;
   }
@@ -1272,7 +1386,7 @@ async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<numb
   for (let i = 0; i < allActiveFeeds.length; i += FEED_CHUNK_SIZE) {
     const chunk = allActiveFeeds.slice(i, i + FEED_CHUNK_SIZE);
     const settled = await Promise.allSettled(
-      chunk.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs))
+      chunk.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs, '6h'))
     );
     const chunkItems: NewsItem[] = [];
     for (const res of settled) {
@@ -1294,6 +1408,62 @@ async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<numb
   }
 
   return allFetchedItems.length;
+}
+
+export async function healStaleAndErrorFeeds() {
+  const nowMs = Date.now();
+  const allConfigured = [...FREE_RSS_FEEDS, ...getEnabledCustomFeedConfigs()];
+  const targets = allConfigured.filter((cfg) => {
+    const health = sourceHealthMap.get(cfg.id);
+    if (!health) return true;
+    return (
+      health.status === 'stale' ||
+      health.status === 'error' ||
+      health.freshnessTier === 'stale' ||
+      health.freshnessTier === 'aging' ||
+      health.freshnessTier === 'empty'
+    );
+  });
+
+  const recoveredItems: NewsItem[] = [];
+  for (let i = 0; i < targets.length; i += FEED_CHUNK_SIZE) {
+    const chunk = targets.slice(i, i + FEED_CHUNK_SIZE);
+    const settled = await Promise.allSettled(
+      chunk.map((cfg) => fetchSingleFeedConfig(cfg, true, nowMs, '12h'))
+    );
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+        recoveredItems.push(...res.value);
+      }
+    }
+  }
+
+  recoveredItems.sort(
+    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  );
+  const uniqueNew = mergeIncomingItems(recoveredItems, true);
+
+  let healedCount = 0;
+  for (const cfg of targets) {
+    const updated = sourceHealthMap.get(cfg.id);
+    if (updated && (updated.status === 'live' || updated.status === 'failover')) {
+      healedCount++;
+    }
+  }
+
+  lastSyncTime = formatISTTimestamp(new Date());
+  schedulePersistStore();
+
+  return {
+    success: true,
+    totalTargets: targets.length,
+    healedCount,
+    fetchedCount: recoveredItems.length,
+    addedCount: uniqueNew.length,
+    items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+    sourceHealth: Array.from(sourceHealthMap.values()),
+    lastSyncTime,
+  };
 }
 
 export function fetchGoogleAndFreeNews(forceRefresh = false): Promise<number> {
@@ -1661,6 +1831,7 @@ export async function validateSingleCustomFeed(rawFeed: unknown) {
     customFeedRegistry.set(verifiedDef.id, verifiedDef);
     persistCustomFeedsNow();
 
+    const customTelemetry = computeFeedFreshnessTelemetry(parsedItems, cfg, Date.now());
     feedMemoryCache.set(cfg.id, { fetchedAt: Date.now(), items: parsedItems });
     recordConditionalAndLatency(cfg.id, latencyMs, etag, lastModified);
     sourceHealthMap.set(cfg.id, {
@@ -1668,12 +1839,17 @@ export async function validateSingleCustomFeed(rawFeed: unknown) {
       name: verifiedDef.name,
       domain: cfg.domain,
       category: verifiedDef.category,
-      status: 'live',
+      status: customTelemetry.isStaleOrEmpty ? 'stale' : 'live',
       itemCount: parsedItems.length,
       lastFetchedAt: formatISTTimestamp(new Date()),
       latencyMs,
       isGoogleNews: Boolean(cfg.isGoogleNews),
       isCustom: true,
+      newestPublishedAt: customTelemetry.newestPublishedAt,
+      newestAgeMinutes: customTelemetry.newestAgeMinutes,
+      freshnessTier: customTelemetry.freshnessTier,
+      healedViaLiveSearch: false,
+      duplicateRatioPct: customTelemetry.duplicateRatioPct,
     });
 
     if (parsedItems.length > 0) {

@@ -9,7 +9,6 @@ import {
   Briefcase,
   Atom,
   ShieldAlert,
-  Palette,
   Trophy,
   Layers,
   RotateCcw,
@@ -19,6 +18,7 @@ import {
   X,
   Download,
   RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface TopicFiltersProps {
@@ -51,8 +51,7 @@ const CATEGORIES: {
   { id: 'politics', label: 'POLITICS', icon: ShieldAlert },
   { id: 'science', label: 'SCIENCE', icon: Atom },
   { id: 'sports', label: 'SPORTS', icon: Trophy },
-  { id: 'entertainment', label: 'ENTERTAINMENT', icon: Film },
-  { id: 'culture', label: 'CULTURE', icon: Palette },
+  { id: 'entertainment', label: 'ENT & CULTURE', icon: Film },
 ];
 
 const INDIA_MARKET_SUBFILTERS = [
@@ -70,6 +69,44 @@ const GLOBAL_BUSINESS_SUBFILTERS = [
   { id: 'macro', label: 'MACRO & CENTRAL BANKS' },
   { id: 'corporate', label: 'CORPORATE & EARNINGS' },
   { id: 'commodities', label: 'COMMODITIES & FX' },
+];
+
+const INDIA_SUBFILTERS = [
+  { id: 'all', label: 'ALL INDIA' },
+  { id: 'chennai_south', label: 'CHENNAI & SOUTH' },
+  { id: 'policy_infra', label: 'POLICY & INFRA' },
+  { id: 'courts_law', label: 'COURTS & LAW' },
+];
+
+const TECH_SUBFILTERS = [
+  { id: 'all', label: 'ALL TECH & AI' },
+  { id: 'ai_models', label: 'AI & MODELS' },
+  { id: 'chips_hardware', label: 'CHIPS & HARDWARE' },
+  { id: 'startups_india', label: 'STARTUPS & INDIA TECH' },
+  { id: 'cyber_security', label: 'CYBER & SECURITY' },
+];
+
+const WORLD_SUBFILTERS = [
+  { id: 'all', label: 'ALL WORLD' },
+  { id: 'conflicts_defense', label: 'CONFLICTS & DEFENSE' },
+  { id: 'us_europe', label: 'US & EUROPE' },
+  { id: 'asia_middle_east', label: 'ASIA & MIDDLE EAST' },
+  { id: 'diplomacy_un', label: 'DIPLOMACY & UN' },
+];
+
+const SPORTS_SUBFILTERS = [
+  { id: 'all', label: 'ALL SPORTS' },
+  { id: 'cricket', label: 'CRICKET' },
+  { id: 'football', label: 'FOOTBALL' },
+  { id: 'f1_motorsport', label: 'F1 & MOTORSPORT' },
+  { id: 'tennis_olympic', label: 'TENNIS & OLYMPIC' },
+];
+
+const ENTERTAINMENT_SUBFILTERS = [
+  { id: 'all', label: 'ALL ENT & CULTURE' },
+  { id: 'indian_cinema_ott', label: 'INDIAN CINEMA & OTT' },
+  { id: 'hollywood_global', label: 'HOLLYWOOD & GLOBAL' },
+  { id: 'arts_culture', label: 'ARTS, DESIGN & CULTURE' },
 ];
 
 const TIME_WINDOW_OPTIONS: {
@@ -127,10 +164,20 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
       ? INDIA_MARKET_SUBFILTERS
       : filters.category === 'global_business'
       ? GLOBAL_BUSINESS_SUBFILTERS
+      : filters.category === 'india'
+      ? INDIA_SUBFILTERS
+      : filters.category === 'tech'
+      ? TECH_SUBFILTERS
+      : filters.category === 'world'
+      ? WORLD_SUBFILTERS
+      : filters.category === 'sports'
+      ? SPORTS_SUBFILTERS
+      : filters.category === 'entertainment'
+      ? ENTERTAINMENT_SUBFILTERS
       : null;
 
   const handleReset = () => {
-    setFilters({
+    setFilters((prev) => ({
       category: 'all',
       subFilter: 'all',
       source: 'all',
@@ -140,7 +187,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
       watchlistOnly: false,
       tickerSymbol: null,
       clusterMode: 'clustered',
-    });
+      floodGuard: prev.floodGuard,
+    }));
   };
 
   return (
@@ -158,7 +206,7 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
           />
         )}
 
-        {/* Row 1: All 11 Category Tabs (100% width, wrap on desktop, swipeable on phones) */}
+        {/* Row 1: All 10 Clean Desk Tabs (100% width, wrap on desktop, swipeable on phones) */}
         <div className="w-full flex items-center gap-1.5 overflow-x-auto md:flex-wrap scrollbar-none pb-0.5 md:pb-0">
           {CATEGORIES.map((cat) => {
             const Icon = cat.icon;
@@ -263,6 +311,28 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                 RAW WIRE
               </button>
             </div>
+
+            {/* Optional 1-Click Publisher Flood Guard Pacer (0 items dropped) */}
+            <button
+              type="button"
+              onClick={() =>
+                setFilters((prev) => ({ ...prev, floodGuard: !prev.floodGuard }))
+              }
+              aria-pressed={Boolean(filters.floodGuard)}
+              className={`font-display inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer shrink-0 ${
+                filters.floodGuard && filters.source === 'all'
+                  ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+              }`}
+              title={
+                filters.source !== 'all'
+                  ? 'Flood Guard applies automatically when viewing All Sources'
+                  : 'Smoothly interleave bulk publisher bursts (max 2 consecutive per outlet within 30m) without hiding any stories or delaying FLASH/SURGE alerts'
+              }
+            >
+              <ShieldCheck className="w-3 h-3 shrink-0" />
+              <span>FLOOD GUARD</span>
+            </button>
 
             {filters.source !== 'all' && (
               <div className="inline-flex items-center gap-1.5 flex-wrap max-w-full">

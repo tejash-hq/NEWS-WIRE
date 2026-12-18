@@ -22,9 +22,10 @@ import { AudioPlayerGlobal } from './components/AudioPlayerGlobal';
 import { INITIAL_NEWS_RIVER, isMockNewsItem } from './data/mockNewsRiver';
 import {
   processNewsRiver,
-  matchesMarketSubFilter,
+  matchesDeskSubFilter,
   getPublisherMeta,
   isEnglishOnlyItem,
+  applyFloodGuardPacing,
 } from './lib/storyIntelligence';
 import { matchesTickerSymbol } from './lib/tickerIntelligence';
 import { speechController } from './lib/speechController';
@@ -52,10 +53,20 @@ const SAVED_SNAPSHOTS_STORAGE_KEY = 'live_wire_saved_snapshots_v1';
 const LEGACY_BOOKMARKS_STORAGE_KEY = 'news_river_bookmarks';
 const RIVER_CACHE_STORAGE_KEY = 'live_wire_cached_river_v2';
 const VIEW_DENSITY_STORAGE_KEY = 'live_wire_view_density_v1';
+const FLOOD_GUARD_STORAGE_KEY = 'live_wire_flood_guard_v1';
 const MAX_CACHED_RIVER_ITEMS = 250;
-const MAX_CLIENT_RIVER_ITEMS = 6000;
+const MAX_CLIENT_RIVER_ITEMS = 8000;
 const MAX_SAVED_SNAPSHOTS = 200;
-const DELTA_POLL_INTERVAL_MS = 25000;
+const DELTA_POLL_INTERVAL_MS = 20000;
+
+function loadFloodGuardPref(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(FLOOD_GUARD_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 function toCompactSnapshot(item: NewsItem): NewsItem {
   return {
@@ -251,7 +262,7 @@ export default function App() {
   );
 
   // Filter state
-  const [filters, setFilters] = useState<RiverFilterState>({
+  const [filters, setFilters] = useState<RiverFilterState>(() => ({
     category: 'all',
     subFilter: 'all',
     source: 'all',
@@ -261,13 +272,34 @@ export default function App() {
     watchlistOnly: false,
     tickerSymbol: null,
     clusterMode: 'clustered',
-  });
+    floodGuard: loadFloodGuardPref(),
+  }));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FLOOD_GUARD_STORAGE_KEY, String(Boolean(filters.floodGuard)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [filters.floodGuard]);
 
   const handleApplyWorkspace = useCallback((ws: DeskWorkspace) => {
+    const rawCat = ws.filters.category;
+    const mappedCat =
+      rawCat === 'culture'
+        ? 'entertainment'
+        : rawCat === 'finance'
+        ? 'india_markets'
+        : rawCat;
+    const mappedSub =
+      rawCat === 'culture' && (!ws.filters.subFilter || ws.filters.subFilter === 'all')
+        ? 'arts_culture'
+        : ws.filters.subFilter || 'all';
+
     setFilters((prev) => ({
       ...prev,
-      category: ws.filters.category,
-      subFilter: ws.filters.subFilter || 'all',
+      category: mappedCat,
+      subFilter: mappedSub,
       urgency: ws.filters.urgency || 'all',
       timeRange: ws.filters.timeRange || 'all_day',
       watchlistOnly: Boolean(ws.filters.watchlistOnly),
@@ -369,6 +401,7 @@ export default function App() {
     }
   });
   const [isSyncingGoogleNews, setIsSyncingGoogleNews] = useState<boolean>(false);
+  const [isHealingStale, setIsHealingStale] = useState<boolean>(false);
   const [isPullingGoogleNews, setIsPullingGoogleNews] = useState<boolean>(false);
   const [deepPullingSource, setDeepPullingSource] = useState<string | null>(null);
   const [googleNewsNotice, setGoogleNewsNotice] = useState<string | null>(null);
@@ -641,7 +674,10 @@ export default function App() {
 
   // Full or delta river snapshot fetch (supports ?since=<ms> for lightweight serverless polling)
   const fetchRiverSnapshot = useCallback(
-    async (respectScrollNotice = false, useDelta = false) => {
+    async (
+      respectScrollNotice = false,
+      useDelta = false
+    ): Promise<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null> => {
       try {
         const sinceMs = useDelta && latestPublishedMsRef.current > 0 ? latestPublishedMsRef.current : 0;
         const endpoint = sinceMs > 0 ? `/api/news/river?since=${sinceMs}` : '/api/news/river';
@@ -658,13 +694,21 @@ export default function App() {
           }
           if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
 
-          if (data.items.length === 0) return;
+          if (data.items.length === 0) {
+            return {
+              sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
+              itemCount: 0,
+            };
+          }
 
           if (!hasHydratedRiverRef.current && !useDelta) {
             data.items.forEach((it: NewsItem) => seenItemIdsRef.current.add(it.id));
             hasHydratedRiverRef.current = true;
             setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
-            return;
+            return {
+              sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
+              itemCount: data.items.length,
+            };
           }
 
           setItems((prev) => {
@@ -674,9 +718,15 @@ export default function App() {
             }
             return addedCount > 0 ? merged : prev;
           });
+
+          return {
+            sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
+            itemCount: data.items.length,
+          };
         }
+        return null;
       } catch {
-        // Silent retry on next cycle
+        return null;
       }
     },
     []
@@ -732,6 +782,38 @@ export default function App() {
       setIsSyncingGoogleNews(false);
     }
   }, [fetchRiverSnapshot, syncCustomFeedsWithServer]);
+
+  // Recover stale / errored direct wires on demand via cache-busted pull & Google News domain backfill
+  const handleHealStaleWires = useCallback(async () => {
+    if (isHealingStale) return;
+    setIsHealingStale(true);
+    try {
+      const res = await fetch('/api/news/heal-stale', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
+        if (Array.isArray(data.sourceHealth)) {
+          setSourceHealth(data.sourceHealth);
+        }
+        if (data.lastSyncTime) {
+          setLastSyncTime(data.lastSyncTime);
+        }
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+        }
+        setGoogleNewsNotice(
+          `Wire Recovery: checked ${data.checkedCount || 0} feeds, healed ${
+            data.healedCount || 0
+          }, merged ${data.addedCount || 0} live dispatches.`
+        );
+        setTimeout(() => setGoogleNewsNotice(null), 5000);
+      }
+    } catch {
+      setGoogleNewsNotice('Wire Recovery could not reach backend. Retrying on next sync.');
+      setTimeout(() => setGoogleNewsNotice(null), 4000);
+    } finally {
+      setIsHealingStale(false);
+    }
+  }, [isHealingStale]);
 
   const handleValidateAndAddCustomFeed = useCallback(
     async (
@@ -936,7 +1018,7 @@ export default function App() {
     };
   }, [isAutoStreaming, transportMode]);
 
-  // 25-Second Lightweight Delta Poll when in serverless 'poll' mode or while SSE is disconnected
+  // 20-Second Lightweight Delta Poll when in serverless 'poll' mode or while SSE is disconnected
   useEffect(() => {
     if (!isAutoStreaming) return;
     if (transportMode === 'sse' && isSseConnected) return;
@@ -971,13 +1053,30 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [isAutoStreaming, fetchRiverSnapshot]);
 
-  // Initial startup fetch (fast SWR snapshot first; backend triggers sweep automatically if stale)
+  // Initial startup fetch (fast SWR snapshot first; auto-follows up once if feeds are still pending)
   useEffect(() => {
-    fetchRiverSnapshot(false, false).then(() => {
+    let cancelled = false;
+    let followUpTimer: ReturnType<typeof setTimeout> | null = null;
+
+    fetchRiverSnapshot(false, false).then((meta) => {
+      if (cancelled) return;
       if (customFeedsRef.current.some((f) => f.enabled)) {
         void syncCustomFeedsWithServer(customFeedsRef.current, false);
       }
+      const hasPending = Boolean(meta?.sourceHealth?.some((s) => s.status === 'pending'));
+      if (hasPending || !meta || meta.itemCount < 100) {
+        followUpTimer = setTimeout(() => {
+          if (!cancelled) {
+            void fetchRiverSnapshot(false, false);
+          }
+        }, 3500);
+      }
     });
+
+    return () => {
+      cancelled = true;
+      if (followUpTimer) clearTimeout(followUpTimer);
+    };
   }, [fetchRiverSnapshot, syncCustomFeedsWithServer]);
 
   // 1. Chronological Intelligence Pipelines (Both Clustered & 100% Unbundled Raw Wire)
@@ -1151,14 +1250,14 @@ export default function App() {
       .split(/\s+/)
       .filter(Boolean);
 
-    return activeRiver.filter((item) => {
+    const matched = activeRiver.filter((item) => {
       if (filters.category !== 'all' && item.category !== filters.category) {
         return false;
       }
       if (
-        (filters.category === 'india_markets' || filters.category === 'global_business') &&
+        filters.category !== 'all' &&
         filters.subFilter !== 'all' &&
-        !matchesMarketSubFilter(item, filters.subFilter)
+        !matchesDeskSubFilter(item, filters.subFilter)
       ) {
         return false;
       }
@@ -1229,6 +1328,11 @@ export default function App() {
       }
       return true;
     });
+
+    if (filters.floodGuard && filters.source === 'all') {
+      return applyFloodGuardPacing(matched);
+    }
+    return matched;
   }, [processedRiver, rawRiverWithBookmarks, filters]);
 
   // Terminal Wall items respect all global filters (search, timeRange, ticker, urgency, watchlist, source)
@@ -1252,7 +1356,7 @@ export default function App() {
       .split(/\s+/)
       .filter(Boolean);
 
-    return activeRiver.filter((item) => {
+    const matchedWall = activeRiver.filter((item) => {
       if (filters.urgency === 'flash_or_surge') {
         if (item.urgency !== 'flash' && !item.isSurge) return false;
       } else if (filters.urgency === 'surge') {
@@ -1306,6 +1410,11 @@ export default function App() {
       }
       return true;
     });
+
+    if (filters.floodGuard && filters.source === 'all') {
+      return applyFloodGuardPacing(matchedWall);
+    }
+    return matchedWall;
   }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, filters]);
 
   const selectedStory = useMemo(() => {
@@ -1513,6 +1622,9 @@ export default function App() {
           onSyncCustomFeedsNow={handleSyncCustomFeedsNow}
           onDeepPullSource={(sourceName, domain) => void handleDeepPullSource(sourceName, domain)}
           deepPullingSource={deepPullingSource}
+          onHealStaleWires={handleHealStaleWires}
+          isHealingStale={isHealingStale}
+          totalRiverCount={processedRiver.length}
         />
       </div>
 
@@ -1593,7 +1705,7 @@ export default function App() {
             activeSourceFilter={filters.source}
             playingAudioId={playingAudioItem?.id || null}
             onResetFilters={() =>
-              setFilters({
+              setFilters((prev) => ({
                 category: 'all',
                 subFilter: 'all',
                 source: 'all',
@@ -1603,7 +1715,8 @@ export default function App() {
                 watchlistOnly: false,
                 tickerSymbol: null,
                 clusterMode: 'clustered',
-              })
+                floodGuard: prev.floodGuard,
+              }))
             }
             newWireAlertCount={newWireAlertCount}
             onJumpToNewWires={() => {

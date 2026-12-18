@@ -13,6 +13,7 @@ import {
   getSourceHealthPayload,
   handleGoogleNewsSearch,
   handlePublisherDeepPull,
+  healStaleAndErrorFeeds,
   getRiverCount,
   getLastSyncTime,
   sourceHealthMap,
@@ -142,6 +143,20 @@ app.post('/api/news/source-deep-pull', async (req, res) => {
     res.status(500).json({
       success: false,
       error: err?.message || 'Failed to deep-pull publisher archive.',
+    });
+  }
+});
+
+// Force heal all stale, aging, or errored feeds with cache-busted direct + 12h live Google News domain sweep
+app.post('/api/news/heal-stale', async (_req, res) => {
+  try {
+    const result = await healStaleAndErrorFeeds();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to heal stale or errored wires.',
     });
   }
 });

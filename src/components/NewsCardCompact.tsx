@@ -22,6 +22,7 @@ function formatCategoryBadge(cat: string): string {
   if (cat === 'india_markets') return 'INDIA MARKETS';
   if (cat === 'global_business') return 'GLOBAL BIZ';
   if (cat === 'tech') return 'TECH & AI';
+  if (cat === 'entertainment' || cat === 'culture') return 'ENT & CULTURE';
   return cat.toUpperCase();
 }
 

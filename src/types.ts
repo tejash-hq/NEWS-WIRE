@@ -80,13 +80,18 @@ export interface SourceHealthEntry {
   name: string;
   domain: string;
   category: NewsCategory;
-  status: 'live' | 'failover' | 'error' | 'pending';
+  status: 'live' | 'failover' | 'stale' | 'error' | 'pending';
   itemCount: number;
   lastFetchedAt: string | null;
   latencyMs?: number;
   error?: string;
   isGoogleNews?: boolean;
   isCustom?: boolean;
+  newestPublishedAt?: string | null;
+  newestAgeMinutes?: number | null;
+  freshnessTier?: 'hot' | 'fresh' | 'aging' | 'stale' | 'empty';
+  healedViaLiveSearch?: boolean;
+  duplicateRatioPct?: number;
 }
 
 export interface CustomFeedDefinition {
@@ -123,6 +128,7 @@ export interface RiverFilterState {
   watchlistOnly?: boolean;
   tickerSymbol?: string | null;
   clusterMode?: 'clustered' | 'raw';
+  floodGuard?: boolean;
 }
 
 export interface DeskWorkspace {

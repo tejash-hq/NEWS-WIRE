@@ -19,7 +19,8 @@ interface NewsCardWireProps {
 function formatCategoryShort(cat: string): string {
   if (cat === 'india_markets') return 'IN MKTS';
   if (cat === 'global_business') return 'GLB BIZ';
-  if (cat === 'tech') return 'TECH';
+  if (cat === 'tech') return 'TECH·AI';
+  if (cat === 'entertainment' || cat === 'culture') return 'ENT·CULT';
   return cat.toUpperCase();
 }
 
@@ -86,7 +87,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             </span>
           )}
 
-          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] w-[76px] truncate tracking-wider">
+          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] w-[84px] whitespace-nowrap tracking-wider">
             [{formatCategoryShort(item.category)}]
           </span>
         </div>

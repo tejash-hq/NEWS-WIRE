@@ -86,6 +86,9 @@ interface HeaderProps {
   onSyncCustomFeedsNow: () => Promise<void>;
   onDeepPullSource?: (sourceName: string, domain?: string) => void;
   deepPullingSource?: string | null;
+  onHealStaleWires?: () => void;
+  isHealingStale?: boolean;
+  totalRiverCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -131,12 +134,18 @@ export const Header: React.FC<HeaderProps> = ({
   onSyncCustomFeedsNow,
   onDeepPullSource,
   deepPullingSource = null,
+  onHealStaleWires,
+  isHealingStale = false,
+  totalRiverCount = 0,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
   const [newKeyword, setNewKeyword] = useState<string>('');
   const [sourceFilterText, setSourceFilterText] = useState<string>('');
+  const [sourceSubFilter, setSourceSubFilter] = useState<
+    'all' | 'hot' | 'healed' | 'stale_err' | 'muted'
+  >('all');
   const [sourcesTab, setSourcesTab] = useState<'all' | 'custom'>('all');
   const [customMode, setCustomMode] = useState<'gnews_topic' | 'rss'>('gnews_topic');
   const [customName, setCustomName] = useState<string>('');
@@ -242,36 +251,86 @@ export const Header: React.FC<HeaderProps> = ({
     setNewKeyword('');
   };
 
+  const mutedSet = useMemo(() => new Set(mutedSources.map((m) => m.toLowerCase())), [mutedSources]);
+
   const healthCounts = useMemo(() => {
     let live = 0;
     let failover = 0;
+    let stale = 0;
     let error = 0;
+    let hot = 0;
+    let muted = 0;
+    let trackedVolume = 0;
+
     sourceHealth.forEach((s) => {
       if (s.status === 'live') live++;
       else if (s.status === 'failover') failover++;
+      else if (s.status === 'stale') stale++;
       else if (s.status === 'error') error++;
+
+      if (s.freshnessTier === 'hot') hot++;
+
+      const pubKey = getPublisherMeta(s.name).canonicalKey;
+      if (mutedSet.has(pubKey) || mutedSet.has(s.name.toLowerCase())) {
+        muted++;
+      }
+      trackedVolume += s.itemCount || 0;
     });
-    return { live, failover, error, total: sourceHealth.length };
-  }, [sourceHealth]);
+
+    return {
+      live,
+      failover,
+      stale,
+      error,
+      hot,
+      muted,
+      trackedVolume: trackedVolume || totalRiverCount,
+      total: sourceHealth.length,
+    };
+  }, [sourceHealth, mutedSet, totalRiverCount]);
 
   const filteredSources = useMemo(() => {
     const q = sourceFilterText.trim().toLowerCase();
-    const list = q
-      ? sourceHealth.filter(
-          (s) =>
-            s.name.toLowerCase().includes(q) ||
-            s.domain.toLowerCase().includes(q) ||
-            s.category.toLowerCase().includes(q)
-        )
-      : sourceHealth;
-
-    return [...list].sort((a, b) => {
-      const rank = { live: 0, failover: 1, pending: 2, error: 3 };
-      return rank[a.status] - rank[b.status] || b.itemCount - a.itemCount;
+    const list = sourceHealth.filter((s) => {
+      if (sourceSubFilter === 'hot' && s.freshnessTier !== 'hot') return false;
+      if (
+        sourceSubFilter === 'healed' &&
+        !s.healedViaLiveSearch &&
+        s.status !== 'failover'
+      ) {
+        return false;
+      }
+      if (sourceSubFilter === 'stale_err' && s.status !== 'stale' && s.status !== 'error') {
+        return false;
+      }
+      if (sourceSubFilter === 'muted') {
+        const pubKey = getPublisherMeta(s.name).canonicalKey;
+        if (!mutedSet.has(pubKey) && !mutedSet.has(s.name.toLowerCase())) return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.domain.toLowerCase().includes(q) ||
+        s.category.toLowerCase().includes(q)
+      );
     });
-  }, [sourceHealth, sourceFilterText]);
 
-  const mutedSet = useMemo(() => new Set(mutedSources.map((m) => m.toLowerCase())), [mutedSources]);
+    const rank: Record<SourceHealthEntry['status'], number> = {
+      live: 0,
+      failover: 1,
+      stale: 2,
+      pending: 3,
+      error: 4,
+    };
+    return [...list].sort((a, b) => {
+      const rankDiff = rank[a.status] - rank[b.status];
+      if (rankDiff !== 0) return rankDiff;
+      const ageA = typeof a.newestAgeMinutes === 'number' ? a.newestAgeMinutes : 999999;
+      const ageB = typeof b.newestAgeMinutes === 'number' ? b.newestAgeMinutes : 999999;
+      if (ageA !== ageB) return ageA - ageB;
+      return b.itemCount - a.itemCount;
+    });
+  }, [sourceHealth, sourceFilterText, sourceSubFilter, mutedSet]);
 
   const sourceHealthById = useMemo(() => {
     const map = new Map<string, SourceHealthEntry>();
@@ -576,8 +635,12 @@ export const Header: React.FC<HeaderProps> = ({
                         {healthCounts.live} Live
                       </span>
                       {' · '}
+                      <span className="text-[var(--accent-primary)] font-semibold">
+                        {healthCounts.failover} Auto-Healed
+                      </span>
+                      {' · '}
                       <span className="text-[var(--accent-warning)] font-semibold">
-                        {healthCounts.failover} Failover
+                        {healthCounts.stale} Stale
                       </span>
                       {' · '}
                       <span className="text-[var(--accent-urgent)] font-semibold">
@@ -585,7 +648,23 @@ export const Header: React.FC<HeaderProps> = ({
                       </span>
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {healthCounts.stale + healthCounts.error > 0 &&
+                      sourcesTab === 'all' &&
+                      onHealStaleWires && (
+                        <button
+                          type="button"
+                          onClick={onHealStaleWires}
+                          disabled={isHealingStale}
+                          className="font-display inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold uppercase wire-accent-btn cursor-pointer disabled:opacity-60"
+                          title="Recover stale and errored direct wires via cache-busted pull & Google News live domain search"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${isHealingStale ? 'animate-spin' : ''}`}
+                          />
+                          <span>{isHealingStale ? 'HEALING...' : 'HEAL STALE WIRES'}</span>
+                        </button>
+                      )}
                     {mutedSources.length > 0 && sourcesTab === 'all' && (
                       <button
                         onClick={onClearMutedSources}
@@ -632,6 +711,38 @@ export const Header: React.FC<HeaderProps> = ({
 
                 {sourcesTab === 'all' ? (
                   <>
+                    {/* Quick Health & Freshness Filter Chips */}
+                    <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pb-0.5">
+                      {(
+                        [
+                          { id: 'all', label: `ALL (${healthCounts.total})` },
+                          { id: 'hot', label: `HOT <30M (${healthCounts.hot})` },
+                          { id: 'healed', label: `AUTO-HEALED (${healthCounts.failover})` },
+                          {
+                            id: 'stale_err',
+                            label: `STALE / ERR (${healthCounts.stale + healthCounts.error})`,
+                          },
+                          { id: 'muted', label: `MUTED (${healthCounts.muted})` },
+                        ] as const
+                      ).map((chip) => {
+                        const isActive = sourceSubFilter === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => setSourceSubFilter(chip.id)}
+                            className={`font-display px-2 py-1 rounded-md text-[9px] font-extrabold uppercase tracking-wider whitespace-nowrap border transition-colors cursor-pointer shrink-0 ${
+                              isActive
+                                ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <input
                       type="text"
                       value={sourceFilterText}
@@ -656,6 +767,8 @@ export const Header: React.FC<HeaderProps> = ({
                             src.status === 'live'
                               ? 'bg-[var(--accent-positive)]'
                               : src.status === 'failover'
+                              ? 'bg-[var(--accent-primary)]'
+                              : src.status === 'stale'
                               ? 'bg-[var(--accent-warning)]'
                               : src.status === 'error'
                               ? 'bg-[var(--accent-urgent)]'
@@ -664,10 +777,33 @@ export const Header: React.FC<HeaderProps> = ({
                             src.status === 'live'
                               ? 'LIVE'
                               : src.status === 'failover'
-                              ? 'G-FAILOVER'
+                              ? 'HEALED'
+                              : src.status === 'stale'
+                              ? 'STALE'
                               : src.status === 'error'
                               ? 'ERR'
                               : 'WAIT';
+
+                          const ageMins = src.newestAgeMinutes;
+                          const formattedAge =
+                            typeof ageMins === 'number'
+                              ? ageMins <= 1
+                                ? 'JUST NOW'
+                                : ageMins < 60
+                                ? `${ageMins}m ago`
+                                : ageMins < 1440
+                                ? `${Math.floor(ageMins / 60)}h ago`
+                                : `${Math.floor(ageMins / 1440)}d ago`
+                              : null;
+
+                          const isHot = src.freshnessTier === 'hot';
+                          const isStaleAge =
+                            src.status === 'stale' || src.freshnessTier === 'stale';
+                          const sharePct =
+                            src.itemCount > 0 && healthCounts.trackedVolume > 0
+                              ? Math.round((src.itemCount / healthCounts.trackedVolume) * 1000) /
+                                10
+                              : 0;
 
                           return (
                             <div
@@ -677,11 +813,16 @@ export const Header: React.FC<HeaderProps> = ({
                               }`}
                             >
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
-                                  <span className="font-display font-bold text-[var(--text-primary)] truncate">
+                                  <span className="font-display font-bold text-[var(--text-primary)] truncate max-w-[190px]">
                                     {src.name}
                                   </span>
+                                  {src.healedViaLiveSearch && (
+                                    <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] shrink-0">
+                                      AUTO-HEALED LIVE
+                                    </span>
+                                  )}
                                   {src.isCustom && (
                                     <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] shrink-0">
                                       CUSTOM
@@ -693,12 +834,36 @@ export const Header: React.FC<HeaderProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
+                                <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 font-body text-[10px] font-medium text-[var(--text-muted)] mt-0.5 tabular-nums">
                                   <span className="font-display uppercase font-bold">
                                     {statusLabel}
                                   </span>
+                                  {formattedAge && (
+                                    <>
+                                      <span>·</span>
+                                      <span
+                                        className={
+                                          isHot
+                                            ? 'font-semibold text-[var(--accent-positive)]'
+                                            : isStaleAge
+                                            ? 'font-semibold text-[var(--accent-warning)]'
+                                            : 'text-[var(--text-secondary)]'
+                                        }
+                                      >
+                                        {isStaleAge
+                                          ? `STALE · ${formattedAge}`
+                                          : `LATEST: ${formattedAge}`}
+                                      </span>
+                                    </>
+                                  )}
                                   <span>·</span>
                                   <span>{src.itemCount} items</span>
+                                  {sharePct > 0 && (
+                                    <>
+                                      <span>·</span>
+                                      <span>{sharePct}% share</span>
+                                    </>
+                                  )}
                                   {typeof src.latencyMs === 'number' && (
                                     <>
                                       <span>·</span>
@@ -864,8 +1029,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <option value="tech">DESK: TECH &amp; AI</option>
                           <option value="science">DESK: SCIENCE</option>
                           <option value="sports">DESK: SPORTS</option>
-                          <option value="entertainment">DESK: CINEMA</option>
-                          <option value="culture">DESK: CULTURE</option>
+                          <option value="entertainment">DESK: ENT &amp; CULTURE</option>
                         </select>
 
                         <button

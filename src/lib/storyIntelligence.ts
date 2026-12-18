@@ -1,4 +1,5 @@
-import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types';
+import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types.js';
+import { classifyStoryCategory } from './categoryClassifier.js';
 
 // Strict English-only script gatekeeper: rejects Devanagari (Hindi), Indic, Arabic, and CJK scripts
 export const NON_ENGLISH_SCRIPT_REGEX = /[\u0900-\u097F\u0980-\u0DFF\u0600-\u06FF\u4E00-\u9FFF]/;
@@ -371,22 +372,24 @@ export function classifyStrictUrgency(
 }
 
 /**
- * Normalize legacy 'finance' category into either 'india_markets' or 'global_business'
- * without dropping or reordering any items.
+ * Re-classify legacy ('culture', 'finance') and cached items using the shared
+ * weighted classifier so existing snapshots and wires route cleanly.
  */
 export function normalizeCategory(
-  item: Pick<NewsItem, 'category' | 'source' | 'title' | 'summary' | 'location'>
-): NewsCategory {
-  if (item.category !== 'finance') return item.category;
-  const txt = `${item.source} ${item.title} ${item.summary} ${item.location || ''}`.toLowerCase();
-  if (
-    /\b(india|indian|nifty|sensex|bse|nse|rbi|sebi|rupee|mumbai|delhi|moneycontrol|livemint|economic times|et markets|business standard|cnbc-tv18|ndtv profit|businessline)\b/i.test(
-      txt
-    )
-  ) {
-    return 'india_markets';
+  item: Pick<NewsItem, 'category' | 'source' | 'title' | 'summary' | 'location'> & {
+    subCategory?: string;
+    feedId?: string;
   }
-  return 'global_business';
+): NewsCategory {
+  return classifyStoryCategory({
+    title: item.title,
+    summary: item.summary,
+    defaultCat: item.category,
+    source: item.source,
+    subCategory: item.subCategory,
+    location: item.location,
+    feedId: item.feedId,
+  }).category;
 }
 
 const STOP_WORDS = new Set([
@@ -401,17 +404,72 @@ const STOP_WORDS = new Set([
   'such', 'only', 'then', 'them', 'they', 'there', 'these', 'those', 'while', 'during',
   'between', 'through', 'against', 'before', 'since', 'until', 'without', 'within',
   'india', 'indian', 'global', 'world', 'story', 'full', 'details', 'ahead', 'set',
+  'percent', 'pct',
 ]);
 
 const IMPORTANT_SHORT_TOKENS = new Set([
   'ai', 'ev', 'uk', 'us', 'un', 'eu', 'f1', 'pm', 'cm', 'it', 'sc', 'hc', 'ed', 'cbi',
   'rbi', 'sebi', 'gst', 'upi', 'ipo', 'gdp', 'fed', 'ecb', 'imf', 'wto', 'oil', 'war', 'pib',
+  'q1', 'q2', 'q3', 'q4', 'supremecourt', 'reporate',
 ]);
 
-export function extractHeadlineTokens(title: string): Set<string> {
-  const cleaned = title
+const PROTECTED_COMPOUND_TOKENS = new Set(['supremecourt', 'reporate', 'policyrate']);
+
+const HUB_TOKENS = new Set([
+  'nifty', 'sensex', 'market', 'markets', 'stock', 'stocks', 'share', 'shares',
+  'rupee', 'bank', 'banks', 'govt', 'government', 'governments', 'minister', 'ministers',
+  'court', 'courts', 'police', 'company', 'companies', 'firm', 'firms', 'result', 'results',
+  'profit', 'profits', 'revenue', 'revenues', 'price', 'prices', 'rate', 'rates',
+  'policy', 'china', 'russia', 'us', 'trump', 'modi', 'chennai', 'mumbai', 'delhi',
+]);
+
+const MARKET_RALLY_VERBS =
+  /\b(jumps?|surges?|rallies|rally|gains?|rebounds?|soars?|climbs?|hits\s+high|up\s+\d)\b/i;
+const MARKET_SELLOFF_VERBS =
+  /\b(falls?|plunges?|slumps?|tumbles?|crashes?|drops?|slides?|sheds?|plummets?|down\s+\d)\b/i;
+const MARKET_DOMAIN_CUES =
+  /\b(nifty|sensex|bank\s+nifty|nasdaq|dow|s&p|stocks?|shares?|market|equities|rupee|index|indices|earnings|profit|q[1-4])\b/i;
+
+const RATE_DOMAIN_CUES = /\b(rbi|mpc|fed|fomc|ecb|boj|repo\s*rate|interest\s*rate|policy\s*rate)\b/i;
+const RATE_CUT_VERBS = /\b(cuts?|slash(?:es)?|lowers?|eases?|reduces?)\b/i;
+const RATE_HIKE_VERBS = /\b(hikes?|raises?|increases?|lifts?|tightens?)\b/i;
+const RATE_HOLD_VERBS = /\b(holds?|keeps?|leaves?|maintains?|unchanged|steady|pause[sd]?)\b/i;
+
+function normalizeHeadlinePhrases(rawTitle: string): string {
+  let s = rawTitle
     .toLowerCase()
     .replace(/['’`]/g, '')
+    .replace(/\breserve bank of india\b/g, 'rbi')
+    .replace(/\breserve bank\b/g, 'rbi')
+    .replace(/\bsecurities and exchange board(?: of india)?\b/g, 'sebi')
+    .replace(/\bsupreme court\b/g, 'supremecourt')
+    .replace(/\bfederal reserve\b|\bus fed\b/g, 'fed')
+    .replace(/\bchief minister\b/g, 'cm')
+    .replace(/\bprime minister\b/g, 'pm')
+    .replace(/\bfirst quarter\b|\b1st quarter\b/g, 'q1')
+    .replace(/\bsecond quarter\b|\b2nd quarter\b/g, 'q2')
+    .replace(/\bthird quarter\b|\b3rd quarter\b/g, 'q3')
+    .replace(/\bfourth quarter\b|\b4th quarter\b/g, 'q4')
+    .replace(/\bartificial intelligence\b/g, 'ai')
+    .replace(/\belectric vehicles?\b/g, 'ev');
+
+  // Normalize legal 'SC' (avoid turning e.g. SC/ST or US SC lightly; legal context cue check)
+  if (/\b(verdict|bench|bail|court|plea|petition|justice|cji|notice|order|stay|quash|judg?ment)\b/i.test(s)) {
+    s = s.replace(/\bsc\b/g, 'supremecourt');
+  }
+
+  // Normalize policy/interest rate & monetary status-quo synonyms alongside central bank cues
+  if (/\b(rbi|mpc|fed|fomc|ecb|boj)\b/i.test(s)) {
+    s = s
+      .replace(/\b(?:interest|policy|repo)\s+rates?\b/g, 'reporate')
+      .replace(/\b(?:status\s+quo|steady)\b/g, 'unchanged');
+  }
+
+  return s;
+}
+
+export function extractHeadlineTokens(title: string): Set<string> {
+  const cleaned = normalizeHeadlinePhrases(title)
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -421,7 +479,7 @@ export function extractHeadlineTokens(title: string): Set<string> {
 
   for (const w of words) {
     if (!w) continue;
-    if (IMPORTANT_SHORT_TOKENS.has(w)) {
+    if (IMPORTANT_SHORT_TOKENS.has(w) || PROTECTED_COMPOUND_TOKENS.has(w)) {
       tokens.add(w);
       continue;
     }
@@ -437,27 +495,101 @@ export function extractHeadlineTokens(title: string): Set<string> {
   return tokens;
 }
 
-function areHeadlinesSameStory(tokensA: Set<string>, tokensB: Set<string>): boolean {
-  if (tokensA.size < 2 || tokensB.size < 2) return false;
+function getExplicitQuarters(tokens: Set<string>): string[] {
+  const quarters: string[] = [];
+  for (const q of ['q1', 'q2', 'q3', 'q4']) {
+    if (tokens.has(q)) quarters.push(q);
+  }
+  return quarters;
+}
 
-  let shared = 0;
+function hasDistinctQuarterMismatch(tokensA: Set<string>, tokensB: Set<string>): boolean {
+  const qA = getExplicitQuarters(tokensA);
+  const qB = getExplicitQuarters(tokensB);
+  if (qA.length === 0 || qB.length === 0) return false;
+  return !qA.some((q) => qB.includes(q));
+}
+
+function hasOppositeMarketDirection(titleA: string, titleB: string): boolean {
+  if (!titleA || !titleB) return false;
+
+  if (MARKET_DOMAIN_CUES.test(titleA) && MARKET_DOMAIN_CUES.test(titleB)) {
+    const aRally = MARKET_RALLY_VERBS.test(titleA);
+    const aSell = MARKET_SELLOFF_VERBS.test(titleA);
+    const bRally = MARKET_RALLY_VERBS.test(titleB);
+    const bSell = MARKET_SELLOFF_VERBS.test(titleB);
+
+    const aPureRally = aRally && !aSell;
+    const aPureSell = aSell && !aRally;
+    const bPureRally = bRally && !bSell;
+    const bPureSell = bSell && !bRally;
+
+    if ((aPureRally && bPureSell) || (aPureSell && bPureRally)) {
+      return true;
+    }
+  }
+
+  if (RATE_DOMAIN_CUES.test(titleA) && RATE_DOMAIN_CUES.test(titleB)) {
+    const actionOf = (t: string): 'cut' | 'hike' | 'hold' | null => {
+      const cut = RATE_CUT_VERBS.test(t);
+      const hike = RATE_HIKE_VERBS.test(t);
+      const hold = RATE_HOLD_VERBS.test(t);
+      const count = (cut ? 1 : 0) + (hike ? 1 : 0) + (hold ? 1 : 0);
+      if (count !== 1) return null;
+      return cut ? 'cut' : hike ? 'hike' : 'hold';
+    };
+    const actA = actionOf(titleA);
+    const actB = actionOf(titleB);
+    if (actA && actB && actA !== actB) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function areHeadlinesSameStory(
+  tokensA: Set<string>,
+  tokensB: Set<string>,
+  titleA = '',
+  titleB = ''
+): boolean {
+  if (tokensA.size < 2 || tokensB.size < 2) return false;
+  if (hasDistinctQuarterMismatch(tokensA, tokensB)) return false;
+  if (titleA && titleB && hasOppositeMarketDirection(titleA, titleB)) return false;
+
+  let weightA = 0;
+  for (const t of tokensA) {
+    weightA += HUB_TOKENS.has(t) ? 0.25 : 1.0;
+  }
+  let weightB = 0;
+  for (const t of tokensB) {
+    weightB += HUB_TOKENS.has(t) ? 0.25 : 1.0;
+  }
+
   let sharedSpecific = 0;
+  let sharedWeighted = 0;
   for (const t of tokensA) {
     if (tokensB.has(t)) {
-      shared++;
-      if (t.length >= 5 || IMPORTANT_SHORT_TOKENS.has(t)) {
+      const w = HUB_TOKENS.has(t) ? 0.25 : 1.0;
+      sharedWeighted += w;
+      if (!HUB_TOKENS.has(t)) {
         sharedSpecific++;
       }
     }
   }
 
-  const minSize = Math.min(tokensA.size, tokensB.size);
-  const overlapCoeff = shared / minSize;
-  const unionSize = tokensA.size + tokensB.size - shared;
-  const jaccard = shared / unionSize;
+  if (sharedSpecific < 2) return false;
 
-  if (shared >= 3 && (overlapCoeff >= 0.45 || jaccard >= 0.34)) return true;
-  if (shared >= 2 && sharedSpecific >= 2 && overlapCoeff >= 0.65) return true;
+  const minWeight = Math.min(weightA, weightB);
+  const unionWeight = weightA + weightB - sharedWeighted;
+  if (minWeight <= 0 || unionWeight <= 0) return false;
+
+  const weightedOverlap = sharedWeighted / minWeight;
+  const weightedJaccard = sharedWeighted / unionWeight;
+
+  if (weightedOverlap >= 0.52) return true;
+  if (weightedJaccard >= 0.36 && sharedSpecific >= 3) return true;
   return false;
 }
 
@@ -503,7 +635,7 @@ export function getWatchlistMatches(item: NewsItem, keywords: string[]): string[
 }
 
 /**
- * Matches sub-filter pills for India Markets and Global Business views without
+ * Matches desk sub-filter pills across all high-volume primary desks without
  * altering chronological ordering or capping stream items.
  */
 export function matchesMarketSubFilter(item: NewsItem, subFilter: string): boolean {
@@ -511,8 +643,9 @@ export function matchesMarketSubFilter(item: NewsItem, subFilter: string): boole
   const text = `${item.subCategory || ''} ${item.source} ${item.title} ${item.summary} ${item.tags.join(' ')}`.toLowerCase();
 
   switch (subFilter) {
+    // INDIA MARKETS
     case 'markets':
-      return /\b(nifty|sensex|bank nifty|bse|nse|index|indices|market|markets|equity|equities|rally|selloff|fii|dii|futures|options|vix)\b/i.test(text);
+      return /\b(nifty|sensex|bank nifty|bse|nse|index|indices|market|markets|equity|equities|rally|selloff|fii|dii|futures|options|vix|gift nifty)\b/i.test(text);
     case 'stocks':
       return /\b(stock|stocks|share|shares|buzzing|ipo|dividend|buyback|target price|brokerage|earnings|q1|q2|q3|q4|profit|revenue|results|block deal)\b/i.test(text);
     case 'economy':
@@ -521,6 +654,8 @@ export function matchesMarketSubFilter(item: NewsItem, subFilter: string): boole
       return /\b(sebi|rbi|circular|order|ban|penalty|compliance|regulator|regulatory|ministry|cabinet|policy|tribunal|sat|nclt|cci|irdai)\b/i.test(text);
     case 'companies':
       return /\b(company|companies|corporate|ceo|board|acquisition|merger|stake|deal|tata|reliance|infosys|hdfc|icici|adani|wipro|tcs|startup|funding)\b/i.test(text);
+
+    // GLOBAL BUSINESS
     case 'global_markets':
       return /\b(wall street|s&p|nasdaq|dow|ftse|nikkei|hang seng|stocks|equities|market|markets|treasury|yield|bond|rally|slump)\b/i.test(text);
     case 'macro':
@@ -529,10 +664,59 @@ export function matchesMarketSubFilter(item: NewsItem, subFilter: string): boole
       return /\b(earnings|revenue|profit|ceo|merger|acquisition|antitrust|nvidia|apple|microsoft|google|amazon|meta|tesla|jpmorgan|goldman|corporate|guidance)\b/i.test(text);
     case 'commodities':
       return /\b(oil|brent|crude|opec|gold|silver|copper|commodity|commodities|fx|forex|dollar|euro|yen|yuan|bitcoin|crypto|natural gas|lng)\b/i.test(text);
+
+    // INDIA
+    case 'chennai_south':
+      return /\b(chennai|tamil nadu|madras|bengaluru|bangalore|karnataka|hyderabad|telangana|andhra|kerala|kochi|coimbatore|madurai|south india)\b/i.test(text);
+    case 'policy_infra':
+      return /\b(pib|railways?|metro|highway|expressway|airport|port|power|cabinet|policy|scheme|ministry|infrastructure|smart city|bullet train|budget)\b/i.test(text);
+    case 'courts_law':
+      return /\b(supreme court|high court|madras hc|delhi hc|bombay hc|bench|cji|livelaw|bar\s*&\s*bench|tribunal|verdict|bail|petition|plea|fir|arrest|investigation|police)\b/i.test(text);
+
+    // TECH & AI
+    case 'ai_models':
+      return /\b(ai|artificial intelligence|llm|openai|anthropic|chatgpt|gemini|claude|deepseek|mistral|llama|model|agents?|inference|foundation model)\b/i.test(text);
+    case 'chips_hardware':
+      return /\b(nvidia|amd|intel|tsmc|semiconductor|chip|chips|gpu|processor|fab|foundry|silicon|arm|qualcomm|apple|iphone|hardware|robotics)\b/i.test(text);
+    case 'startups_india':
+      return /\b(inc42|entrackr|startup|startups|unicorn|funding|series [abc]|seed round|venture capital|vc|saas|fintech|upi|zepto|swiggy|zomato|flipkart|ola|paytm)\b/i.test(text);
+    case 'cyber_security':
+      return /\b(cyber|cyberattack|cybersecurity|ransomware|malware|hacker|phishing|zero-day|vulnerability|cve|data breach|encryption|infosec|ddos)\b/i.test(text);
+
+    // WORLD
+    case 'conflicts_defense':
+      return /\b(war|missile|airstrike|strike|ceasefire|military|troops|nato|pentagon|idf|hamas|hezbollah|ukraine|russia|gaza|israel|iran|defense|drone)\b/i.test(text);
+    case 'us_europe':
+      return /\b(us|u\.s\.|america|washington|white house|trump|biden|europe|eu|uk|london|paris|berlin|germany|france|brussels|european)\b/i.test(text);
+    case 'asia_middle_east':
+      return /\b(china|beijing|taiwan|japan|tokyo|korea|asia|asean|middle east|iran|tehran|israel|saudi|uae|gulf|syria|lebanon|qatar)\b/i.test(text);
+    case 'diplomacy_un':
+      return /\b(un|united nations|unsc|summit|treaty|embassy|sanctions|diplomat|diplomacy|ambassador|bilateral|foreign minister|g7|g20|brics)\b/i.test(text);
+
+    // SPORTS
+    case 'cricket':
+      return /\b(cricket|ipl|bcci|t20|odi|test match|test cricket|wicket|runs|kohli|rohit|bumrah|dhoni|espncricinfo|ashes|world cup)\b/i.test(text);
+    case 'football':
+      return /\b(football|soccer|premier league|champions league|europa league|fifa|la liga|bundesliga|serie a|messi|ronaldo|mbappe|haaland|isl|goal)\b/i.test(text);
+    case 'f1_motorsport':
+      return /\b(formula 1|f1|grand prix|verstappen|hamilton|ferrari|mercedes|red bull racing|motogp|qualifying|pole position|motorsport)\b/i.test(text);
+    case 'tennis_olympic':
+      return /\b(tennis|wimbledon|grand slam|us open|french open|australian open|atp|wta|djokovic|alcaraz|sinner|olympics|badminton|bwf|chess|fide|gukesh|athletics)\b/i.test(text);
+
+    // ENT & CULTURE
+    case 'indian_cinema_ott':
+      return /\b(bollywood|kollywood|tollywood|mollywood|indian cinema|box office|netflix|prime video|jiohotstar|jiocinema|ott|filmfare|hindi|tamil|telugu|malayalam)\b/i.test(text);
+    case 'hollywood_global':
+      return /\b(hollywood|variety|hollywood reporter|oscar|oscars|cannes|emmy|golden globe|imdb|hbo|disney|warner|paramount|broadway|grammy)\b/i.test(text);
+    case 'arts_culture':
+      return /\b(culture|art|architecture|biennale|museum|gallery|literature|literary|booker|pulitzer|heritage|theatre|sculpture|design|classical music)\b/i.test(text);
+
     default:
       return true;
   }
 }
+
+export const matchesDeskSubFilter = matchesMarketSubFilter;
 
 interface StoryCluster {
   master: NewsItem;
@@ -745,10 +929,20 @@ const CATEGORY_DISPLAY_LABELS: Record<NewsCategory, string> = {
   politics: 'POLITICS',
   science: 'SCIENCE',
   sports: 'SPORTS',
-  entertainment: 'ENTERTAINMENT',
-  culture: 'CULTURE',
+  entertainment: 'ENT & CULTURE',
+  culture: 'ENT & CULTURE',
   finance: 'MARKETS',
 };
+
+function getClusterWindowMs(category: NewsCategory): number {
+  if (category === 'india_markets' || category === 'global_business' || category === 'finance') {
+    return 8 * 60 * 60 * 1000;
+  }
+  if (category === 'india' || category === 'world' || category === 'politics') {
+    return 18 * 60 * 60 * 1000;
+  }
+  return 24 * 60 * 60 * 1000;
+}
 
 export function formatCategoryLabel(category: NewsCategory): string {
   return CATEGORY_DISPLAY_LABELS[category] || category.toUpperCase();
@@ -779,7 +973,15 @@ export function processNewsRiver(
       return !mutedSet.has(pubKey) && !mutedSet.has(lowerSrc);
     })
     .map((item) => {
-      const normalizedCat = normalizeCategory(item);
+      const classified = classifyStoryCategory({
+        title: item.title,
+        summary: item.summary,
+        defaultCat: item.category,
+        source: item.source,
+        subCategory: item.subCategory,
+        location: item.location,
+      });
+      const normalizedCat = classified.category;
       const parsedMs = new Date(item.publishedAt).getTime();
       return {
         pubMs: Number.isNaN(parsedMs) ? 0 : parsedMs,
@@ -787,6 +989,7 @@ export function processNewsRiver(
         item: {
           ...item,
           category: normalizedCat,
+          subCategory: classified.subCategory ?? item.subCategory,
           urgency: classifyStrictUrgency(item.title, item.summary, normalizedCat, item.urgency),
           clusteredSources: [] as ClusteredSource[],
         },
@@ -813,7 +1016,6 @@ export function processNewsRiver(
 
   const clusters: StoryCluster[] = [];
   const tokenToClusterIndices = new Map<string, number[]>();
-  const MAX_CLUSTER_WINDOW_MS = 36 * 60 * 60 * 1000;
 
   for (let n = 0; n < normalized.length; n++) {
     const entry = normalized[n];
@@ -823,10 +1025,18 @@ export function processNewsRiver(
     const tokens = extractHeadlineTokens(item.title);
     const sourceEntryKey = `${pubKey}::${item.id}`;
 
+    const nonHubTokens: string[] = [];
+    for (const token of tokens) {
+      if (!HUB_TOKENS.has(token)) {
+        nonHubTokens.push(token);
+      }
+    }
+    const indexTokens = nonHubTokens.length >= 2 ? nonHubTokens : Array.from(tokens);
+
     let matchedCluster: StoryCluster | null = null;
     if (tokens.size >= 2) {
       const candidateHits = new Map<number, number>();
-      for (const token of tokens) {
+      for (const token of indexTokens) {
         const clusterIndices = tokenToClusterIndices.get(token);
         if (!clusterIndices) continue;
         for (let i = 0; i < clusterIndices.length; i++) {
@@ -835,11 +1045,13 @@ export function processNewsRiver(
         }
       }
 
+      const itemWindowMs = getClusterWindowMs(item.category);
       for (const [clusterIdx, hitCount] of candidateHits.entries()) {
         if (hitCount < 2) continue;
         const cluster = clusters[clusterIdx];
-        if (Math.abs(cluster.publishedMs - pubMs) > MAX_CLUSTER_WINDOW_MS) continue;
-        if (areHeadlinesSameStory(tokens, cluster.tokens)) {
+        const maxWindowMs = Math.min(itemWindowMs, getClusterWindowMs(cluster.master.category));
+        if (Math.abs(cluster.publishedMs - pubMs) > maxWindowMs) continue;
+        if (areHeadlinesSameStory(tokens, cluster.tokens, item.title, cluster.master.title)) {
           matchedCluster = cluster;
           break;
         }
@@ -865,7 +1077,7 @@ export function processNewsRiver(
         sourcesMap,
       });
 
-      for (const token of tokens) {
+      for (const token of indexTokens) {
         let list = tokenToClusterIndices.get(token);
         if (!list) {
           list = [];
@@ -1163,4 +1375,84 @@ export function buildWireDigest(
     audioScript: audioLines.join(' '),
   };
 }
+
+const FLOOD_GUARD_WINDOW_MS = 30 * 60 * 1000;
+const FLOOD_GUARD_LOOKAHEAD = 160;
+
+/**
+ * Optional 100% Zero-Drop Publisher Flood Guard:
+ * Smoothly interleaves standard non-priority items when one canonical publisher
+ * would otherwise occupy 3+ consecutive rows while other publishers have dispatches
+ * inside the same 30-minute window.
+ *
+ * Guarantees:
+ * - Output array length ALWAYS equals input array length (0 items dropped/hidden).
+ * - FLASH, SURGE, and Watchlist items are NEVER delayed or reordered past arrival.
+ */
+export function applyFloodGuardPacing(items: NewsItem[]): NewsItem[] {
+  const len = items.length;
+  if (len <= 3) return items;
+
+  const isPriority = (item: NewsItem): boolean =>
+    item.urgency === 'flash' ||
+    Boolean(item.isSurge) ||
+    Boolean(item.matchedWatchlist && item.matchedWatchlist.length > 0);
+
+  const pubKeys = new Array<string>(len);
+  const pubMs = new Array<number>(len);
+  for (let i = 0; i < len; i++) {
+    pubKeys[i] = getPublisherMeta(items[i].source).canonicalKey;
+    const ms = new Date(items[i].publishedAt).getTime();
+    pubMs[i] = !Number.isNaN(ms) && ms > 0 ? ms : 0;
+  }
+
+  const consumed = new Uint8Array(len);
+  const result: NewsItem[] = new Array(len);
+  let outIdx = 0;
+  let lastPub1 = '';
+  let lastPub2 = '';
+
+  for (let i = 0; i < len; i++) {
+    if (consumed[i]) continue;
+
+    const currentItem = items[i];
+    const currentPub = pubKeys[i];
+    const consecutiveLimitHit =
+      !isPriority(currentItem) && currentPub === lastPub1 && currentPub === lastPub2;
+
+    if (consecutiveLimitHit) {
+      const currentMs = pubMs[i];
+      const maxSearch = Math.min(len, i + FLOOD_GUARD_LOOKAHEAD);
+      let swapIdx = -1;
+
+      for (let j = i + 1; j < maxSearch; j++) {
+        if (consumed[j]) continue;
+        if (currentMs > 0 && pubMs[j] > 0 && currentMs - pubMs[j] > FLOOD_GUARD_WINDOW_MS) {
+          break;
+        }
+        if (pubKeys[j] !== lastPub1) {
+          swapIdx = j;
+          break;
+        }
+      }
+
+      if (swapIdx !== -1) {
+        consumed[swapIdx] = 1;
+        result[outIdx++] = items[swapIdx];
+        lastPub2 = lastPub1;
+        lastPub1 = pubKeys[swapIdx];
+        i--; // Keep current item next in line after interleaving
+        continue;
+      }
+    }
+
+    consumed[i] = 1;
+    result[outIdx++] = currentItem;
+    lastPub2 = lastPub1;
+    lastPub1 = currentPub;
+  }
+
+  return outIdx === len ? result : result.slice(0, outIdx);
+}
+
 

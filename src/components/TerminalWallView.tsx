@@ -57,8 +57,7 @@ const WALL_COLUMN_OPTIONS: { key: WallColumnKey; label: string; shortLabel: stri
   { key: 'politics', label: 'POLITICS & POLICY', shortLabel: 'POLITICS' },
   { key: 'science', label: 'SCIENCE & SPACE', shortLabel: 'SCIENCE' },
   { key: 'sports', label: 'SPORTS', shortLabel: 'SPORTS' },
-  { key: 'entertainment', label: 'ENTERTAINMENT', shortLabel: 'ENTERTAIN' },
-  { key: 'culture', label: 'CULTURE', shortLabel: 'CULTURE' },
+  { key: 'entertainment', label: 'ENT & CULTURE', shortLabel: 'ENT·CULT' },
 ];
 
 const VALID_COLUMN_KEYS = new Set<string>(WALL_COLUMN_OPTIONS.map((o) => o.key));
@@ -69,12 +68,11 @@ function loadSavedWallColumns(): [WallColumnKey, WallColumnKey, WallColumnKey] {
     const raw = localStorage.getItem(WALL_COLUMNS_STORAGE_KEY);
     if (!raw) return DEFAULT_WALL_COLUMNS;
     const parsed = JSON.parse(raw);
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 3 &&
-      parsed.every((k) => typeof k === 'string' && VALID_COLUMN_KEYS.has(k))
-    ) {
-      return [parsed[0] as WallColumnKey, parsed[1] as WallColumnKey, parsed[2] as WallColumnKey];
+    if (Array.isArray(parsed) && parsed.length === 3) {
+      const migrated = parsed.map((k) => (k === 'culture' ? 'entertainment' : k));
+      if (migrated.every((k) => typeof k === 'string' && VALID_COLUMN_KEYS.has(k))) {
+        return [migrated[0] as WallColumnKey, migrated[1] as WallColumnKey, migrated[2] as WallColumnKey];
+      }
     }
   } catch {
     // ignore storage errors
@@ -101,6 +99,10 @@ function matchesColumnKey(item: NewsItem, colKey: WallColumnKey): boolean {
       return (item.matchedWatchlist?.length || 0) > 0;
     case 'all':
       return true;
+    case 'entertainment':
+      return item.category === 'entertainment' || item.category === 'culture';
+    case 'culture':
+      return item.category === 'culture' || item.subCategory === 'culture';
     default:
       return item.category === colKey;
   }
