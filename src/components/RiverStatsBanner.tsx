@@ -8,7 +8,10 @@ const COMPACT_KPI_STORAGE_KEY = 'live_wire_compact_kpis_v1';
 function loadCompactKpiPref(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return localStorage.getItem(COMPACT_KPI_STORAGE_KEY) === 'true';
+    const saved = localStorage.getItem(COMPACT_KPI_STORAGE_KEY);
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+    return window.innerWidth < 768;
   } catch {
     return false;
   }

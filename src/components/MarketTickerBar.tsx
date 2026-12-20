@@ -6,6 +6,7 @@ import { RefreshCw, TrendingUp } from 'lucide-react';
 interface MarketTickerBarProps {
   activeTickerSymbol?: string | null;
   onToggleTickerSymbol?: (symbol: string) => void;
+  className?: string;
 }
 
 function formatTickerPrice(item: MarketTickerItem): string {
@@ -21,6 +22,7 @@ function formatTickerPrice(item: MarketTickerItem): string {
 export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
   activeTickerSymbol = null,
   onToggleTickerSymbol,
+  className = '',
 }) => {
   const [tickers, setTickers] = useState<MarketTickerItem[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -107,7 +109,9 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
   }, [tickers]);
 
   return (
-    <div className="h-[34px] bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[11px] flex items-center justify-between px-3 sm:px-4 select-none theme-surface">
+    <div
+      className={`h-[34px] bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[11px] flex items-center justify-between px-3 sm:px-4 select-none theme-surface ${className}`}
+    >
       {/* Left Label */}
       <div className="flex items-center gap-1.5 pr-3 mr-2 border-r border-[var(--border-subtle)] shrink-0">
         <TrendingUp className="w-3.5 h-3.5 text-[var(--accent-primary)]" />

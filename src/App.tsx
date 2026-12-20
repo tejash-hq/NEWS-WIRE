@@ -21,6 +21,7 @@ import { ArticleReaderModal } from './components/ArticleReaderModal';
 import { WireDigestModal } from './components/WireDigestModal';
 import { BookmarksModal } from './components/BookmarksModal';
 import { AudioPlayerGlobal } from './components/AudioPlayerGlobal';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { INITIAL_NEWS_RIVER, isMockNewsItem } from './data/mockNewsRiver';
 import {
   processNewsRiver,
@@ -37,6 +38,7 @@ import {
   recordUserStoryAffinity,
 } from './lib/wireQuantEngine';
 import { speechController } from './lib/speechController';
+import { triggerHaptic } from './lib/haptics';
 import {
   loadThemePrefs,
   applyThemeToDom,
@@ -63,6 +65,7 @@ const RIVER_CACHE_STORAGE_KEY = 'live_wire_cached_river_v2';
 const VIEW_DENSITY_STORAGE_KEY = 'live_wire_view_density_v1';
 const FLOOD_GUARD_STORAGE_KEY = 'live_wire_flood_guard_v1';
 const SPIKE_BAR_STORAGE_KEY = 'live_wire_show_spike_bar_v1';
+const MOBILE_TICKER_STORAGE_KEY = 'live_wire_mobile_ticker_v1';
 
 function loadSpikeBarPref(): boolean {
   if (typeof window === 'undefined') return true;
@@ -71,6 +74,15 @@ function loadSpikeBarPref(): boolean {
     return val === null ? true : val === 'true';
   } catch {
     return true;
+  }
+}
+
+function loadMobileTickerPref(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(MOBILE_TICKER_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 const MAX_CACHED_RIVER_ITEMS = 250;
@@ -318,6 +330,9 @@ export default function App() {
     floodGuard: loadFloodGuardPref(),
   }));
   const [isSpikeBarVisible, setIsSpikeBarVisible] = useState<boolean>(loadSpikeBarPref);
+  const [showMobileTicker, setShowMobileTicker] = useState<boolean>(loadMobileTickerPref);
+  const [isHeaderAutoHidden, setIsHeaderAutoHidden] = useState<boolean>(false);
+  const lastScrollYRef = useRef<number>(0);
 
   useEffect(() => {
     try {
@@ -334,6 +349,14 @@ export default function App() {
       // ignore storage errors
     }
   }, [isSpikeBarVisible]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MOBILE_TICKER_STORAGE_KEY, String(showMobileTicker));
+    } catch {
+      // ignore storage errors
+    }
+  }, [showMobileTicker]);
 
   // Keep pill/chip selection instant (0ms visual feedback) while deferring heavy list passes
   const deferredFilters = useDeferredValue(filters);
@@ -1231,6 +1254,7 @@ export default function App() {
     (id: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation();
       const wasSaved = Boolean(savedSnapshotsRef.current[id]);
+      triggerHaptic(wasSaved ? 'light' : 'success');
       if (!wasSaved) {
         const addedItem =
           processedRiver.find((it) => it.id === id) || items.find((it) => it.id === id);
@@ -1730,13 +1754,54 @@ export default function App() {
 
   const isSplitOpen = Boolean(selectedStory);
 
+  // Auto-collapse sticky header chrome on scroll down on phones (<768px) using rAF + passive listener
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let ticking = false;
+
+    const handleScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        if (window.innerWidth >= 768) {
+          setIsHeaderAutoHidden(false);
+          return;
+        }
+        const y = window.scrollY || 0;
+        const delta = y - lastScrollYRef.current;
+        lastScrollYRef.current = y;
+
+        const hasOpenOverlay =
+          isSourceStatusOpen || isDigestOpen || isBookmarksOpen || isSplitOpen;
+        const isSearchFocused =
+          document.activeElement === searchInputRef.current;
+
+        if (hasOpenOverlay || isSearchFocused || y < 48) {
+          setIsHeaderAutoHidden(false);
+        } else if (delta > 10 && y > 88) {
+          setIsHeaderAutoHidden(true);
+        } else if (delta < -12) {
+          setIsHeaderAutoHidden(false);
+        }
+      });
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [isSourceStatusOpen, isDigestOpen, isBookmarksOpen, isSplitOpen]);
+
   return (
     <div className="min-h-screen w-full max-w-full font-body flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] theme-surface">
-      {/* Unified Sticky Top Stack: 34px Market Ticker + Broadcast Header */}
-      <div className="sticky top-0 z-40 w-full max-w-full bg-[var(--bg-canvas)] pwa-safe-top">
+      {/* Unified Sticky Top Stack: 34px Market Ticker (hidden on phones by default) + Broadcast Header */}
+      <div
+        className="mobile-sticky-shell sticky top-0 z-40 w-full max-w-full bg-[var(--bg-canvas)] pwa-safe-top"
+        data-hidden={isHeaderAutoHidden ? 'true' : 'false'}
+      >
         <MarketTickerBar
           activeTickerSymbol={filters.tickerSymbol}
           onToggleTickerSymbol={handleToggleTickerSymbol}
+          className={showMobileTicker ? '' : 'hidden md:flex'}
         />
         <Header
           density={density}
@@ -1837,7 +1902,15 @@ export default function App() {
         onDeleteWorkspace={handleDeleteWorkspace}
         spikeCount={topicSpikes.length}
         isSpikeBarVisible={isSpikeBarVisible}
-        onToggleSpikeBar={() => setIsSpikeBarVisible((prev) => !prev)}
+        onToggleSpikeBar={() => {
+          triggerHaptic('light');
+          setIsSpikeBarVisible((prev) => !prev);
+        }}
+        showMobileTicker={showMobileTicker}
+        onToggleMobileTicker={() => {
+          triggerHaptic('light');
+          setShowMobileTicker((prev) => !prev);
+        }}
       />
 
       {/* EWMA Z-Score Cross-Publisher Topic Spike Radar (Always Mounted for Smooth Collapse) */}
@@ -1845,17 +1918,24 @@ export default function App() {
         spikes={topicSpikes}
         activeSpikeTerm={filters.spikeTerm || null}
         isVisible={isSpikeBarVisible}
-        onSelectTerm={(term) =>
+        onSelectTerm={(term) => {
+          triggerHaptic('light');
           setFilters((prev) => ({
             ...prev,
             spikeTerm:
               (prev.spikeTerm || '').trim().toLowerCase() === term.toLowerCase()
                 ? null
                 : term,
-          }))
-        }
-        onClearTerm={() => setFilters((prev) => ({ ...prev, spikeTerm: null }))}
-        onDismiss={() => setIsSpikeBarVisible(false)}
+          }));
+        }}
+        onClearTerm={() => {
+          triggerHaptic('light');
+          setFilters((prev) => ({ ...prev, spikeTerm: null }));
+        }}
+        onDismiss={() => {
+          triggerHaptic('light');
+          setIsSpikeBarVisible(false);
+        }}
       />
 
       {/* Google News Search Feedback Strip */}
@@ -1876,6 +1956,9 @@ export default function App() {
             selectedStoryId={selectedStoryId}
             isSplitOpen={isSplitOpen}
             onOpenStory={(story, idx) => {
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                triggerHaptic('light');
+              }
               if (typeof idx === 'number') setFocusedIndex(idx);
               setSelectedStoryId(story.id);
             }}
@@ -1977,9 +2060,9 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Broadcast Footer */}
+      {/* Broadcast Footer (extra bottom clearance above mobile thumb nav) */}
       <footer
-        className={`mt-auto border-t border-[var(--border-subtle)] py-5 px-4 pwa-safe-bottom text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
+        className={`mt-auto border-t border-[var(--border-subtle)] py-5 pb-20 md:pb-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
           isSplitOpen ? 'lg:pr-[40%]' : ''
         }`}
       >
@@ -1998,6 +2081,39 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {/* Fixed Bottom Thumb-Navigation Bar (Mobile & Standalone PWA only) */}
+      <MobileBottomNav
+        activeTab={isDigestOpen ? 'digest' : isBookmarksOpen ? 'saved' : 'wire'}
+        bookmarkedCount={bookmarkedItems.length}
+        isSyncing={isSyncingGoogleNews}
+        onTapWire={() => {
+          setIsDigestOpen(false);
+          setIsBookmarksOpen(false);
+          setIsHeaderAutoHidden(false);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onTapSearch={() => {
+          setIsDigestOpen(false);
+          setIsBookmarksOpen(false);
+          setIsHeaderAutoHidden(false);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          setTimeout(() => {
+            searchInputRef.current?.focus();
+          }, 120);
+        }}
+        onTapDigest={() => {
+          setIsBookmarksOpen(false);
+          setIsDigestOpen(true);
+        }}
+        onTapSaved={() => {
+          setIsDigestOpen(false);
+          setIsBookmarksOpen(true);
+        }}
+        onTapSync={() => {
+          void handleSyncGoogleNews();
+        }}
+      />
     </div>
   );
 }

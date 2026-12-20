@@ -40,6 +40,8 @@ interface TopicFiltersProps {
   spikeCount?: number;
   isSpikeBarVisible?: boolean;
   onToggleSpikeBar?: () => void;
+  showMobileTicker?: boolean;
+  onToggleMobileTicker?: () => void;
 }
 
 const CATEGORIES: {
@@ -152,6 +154,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
   spikeCount = 0,
   isSpikeBarVisible = true,
   onToggleSpikeBar,
+  showMobileTicker = false,
+  onToggleMobileTicker,
 }) => {
   const tickerMeta = getTickerMeta(filters.tickerSymbol);
   const clusterMode = filters.clusterMode || 'clustered';
@@ -402,6 +406,23 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                     aria-hidden="true"
                   />
                 )}
+              </button>
+            )}
+
+            {onToggleMobileTicker && (
+              <button
+                type="button"
+                onClick={onToggleMobileTicker}
+                aria-pressed={showMobileTicker}
+                className={`md:hidden font-display inline-flex items-center gap-1 h-[26px] px-2.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer shrink-0 ${
+                  showMobileTicker
+                    ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+                }`}
+                title={showMobileTicker ? 'Hide market ticker tape' : 'Show market ticker tape'}
+              >
+                <TrendingUp className="w-3 h-3 shrink-0" />
+                <span>TICKER</span>
               </button>
             )}
 

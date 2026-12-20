@@ -14,6 +14,7 @@ import {
   synthesizeClusterTextRankBrief,
   recordUserStoryAffinity,
 } from '../lib/wireQuantEngine';
+import { triggerHaptic } from '../lib/haptics';
 import {
   X,
   ExternalLink,
@@ -103,6 +104,78 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     }
   });
   const activeExtractUrlRef = useRef<string>('');
+  const [isMobileSheet, setIsMobileSheet] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const [dragOffsetX, setDragOffsetX] = useState<number>(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState<boolean>(false);
+  const gestureStartRef = useRef<{ x: number; y: number; axis: 'none' | 'x' | 'y'; allowY: boolean }>({
+    x: 0,
+    y: 0,
+    axis: 'none',
+    allowY: false,
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsMobileSheet(mq.matches);
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
+  const handleSheetTouchStart = useCallback(
+    (e: React.TouchEvent, allowY: boolean) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      gestureStartRef.current = { x: t.clientX, y: t.clientY, axis: 'none', allowY };
+      setIsDraggingSheet(true);
+    },
+    []
+  );
+
+  const handleSheetTouchMove = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    const g = gestureStartRef.current;
+    const t = e.touches[0];
+    const dx = t.clientX - g.x;
+    const dy = t.clientY - g.y;
+
+    if (g.axis === 'none') {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (g.allowY && dy > Math.abs(dx) && dy > 0) {
+        g.axis = 'y';
+      } else if (dx > Math.abs(dy) && dx > 0) {
+        g.axis = 'x';
+      } else {
+        return;
+      }
+    }
+
+    if (g.axis === 'y' && dy > 0) {
+      setDragOffsetY(dy);
+    } else if (g.axis === 'x' && dx > 0) {
+      setDragOffsetX(dx);
+    }
+  }, []);
+
+  const handleSheetTouchEnd = useCallback(() => {
+    const g = gestureStartRef.current;
+    const shouldCloseY = g.axis === 'y' && dragOffsetY > 90;
+    const shouldCloseX = g.axis === 'x' && dragOffsetX > 85;
+    setIsDraggingSheet(false);
+    setDragOffsetY(0);
+    setDragOffsetX(0);
+    gestureStartRef.current = { x: 0, y: 0, axis: 'none', allowY: false };
+
+    if (shouldCloseY || shouldCloseX) {
+      triggerHaptic('light');
+      speechController.stop('reader');
+      onClose();
+    }
+  }, [dragOffsetY, dragOffsetX, onClose]);
 
   const cleanTitle = item ? sanitizeNewsText(item.title) : '';
   const cleanedFullText = item ? cleanFullContent(item.fullContent || item.summary) : '';
@@ -429,19 +502,53 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         aria-hidden="true"
       />
 
-      {/* Right-Side Slide-Over Split Reader Drawer (40% width on desktop) */}
+      {/* Mobile Bottom Sheet (full-height with drag handle) / Desktop 40% Right-Side Split Reader */}
       <motion.aside
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
-        initial={{ x: '100%' }}
-        animate={{ x: 0 }}
-        exit={{ x: '100%' }}
+        initial={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
+        animate={{ x: 0, y: 0 }}
+        exit={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
         transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        className="fixed inset-y-0 right-0 z-50 h-[100dvh] w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col pwa-safe-drawer theme-surface"
-        style={{ boxShadow: 'var(--shadow-elevated)', willChange: 'transform' }}
+        onTouchStart={(e) => handleSheetTouchStart(e, false)}
+        onTouchMove={handleSheetTouchMove}
+        onTouchEnd={handleSheetTouchEnd}
+        onTouchCancel={handleSheetTouchEnd}
+        className="fixed inset-x-0 bottom-0 top-auto z-50 h-[92dvh] w-full rounded-t-2xl border-t border-[var(--border-strong)] md:inset-y-0 md:left-auto md:right-0 md:h-[100dvh] md:w-[70%] md:rounded-none md:border-t-0 md:border-l lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] flex flex-col pwa-safe-drawer theme-surface overflow-hidden"
+        style={{
+          boxShadow: 'var(--shadow-elevated)',
+          willChange: 'transform',
+          transform:
+            dragOffsetY > 0
+              ? `translate3d(0, ${dragOffsetY}px, 0)`
+              : dragOffsetX > 0
+              ? `translate3d(${dragOffsetX}px, 0, 0)`
+              : undefined,
+          transition: isDraggingSheet ? 'none' : undefined,
+        }}
       >
+        {/* Mobile Drag Handle Pill */}
+        <div
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            handleSheetTouchStart(e, true);
+          }}
+          className="md:hidden w-full flex justify-center pt-2 pb-1 bg-[var(--bg-elevated)] shrink-0 touch-none"
+          aria-hidden="true"
+        >
+          <span className="w-10 h-1 rounded-full bg-[var(--border-strong)]" />
+        </div>
+
         {/* Top Drawer Bar */}
-        <div className="bg-[var(--bg-elevated)] px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+        <div
+          onTouchStart={(e) => {
+            if (isMobileSheet) {
+              e.stopPropagation();
+              handleSheetTouchStart(e, true);
+            }
+          }}
+          className="bg-[var(--bg-elevated)] px-4 py-2.5 md:py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0"
+        >
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="font-body font-semibold tabular-nums text-xs text-[var(--text-primary)] whitespace-nowrap">
               {formatISTTime(item.publishedAt, item.timestamp)}

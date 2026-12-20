@@ -537,8 +537,21 @@
 
 html.theme-wiping .spike-bar-collapse,
 html.theme-wiping .spike-bar-inner,
-html.theme-wiping #topic-spike-bar .spike-pill {
+html.theme-wiping #topic-spike-bar .spike-pill,
+html.theme-wiping .mobile-sticky-shell {
   transition: none !important;
+}
+
+.mobile-sticky-shell {
+  transform: translate3d(0, 0, 0);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@media (max-width: 767px) {
+  .mobile-sticky-shell[data-hidden="true"] {
+    transform: translate3d(0, -100%, 0);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -555,7 +568,8 @@ html.theme-wiping #topic-spike-bar .spike-pill {
   }
   .spike-bar-collapse,
   .spike-bar-inner,
-  #topic-spike-bar .spike-pill {
+  #topic-spike-bar .spike-pill,
+  .mobile-sticky-shell {
     transition: none !important;
     transform: none !important;
   }

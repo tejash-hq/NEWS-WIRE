@@ -20,7 +20,7 @@ export const AudioPlayerGlobal: React.FC<AudioPlayerGlobalProps> = ({
 
   return (
     <div
-      className="fixed bottom-4 pwa-safe-bottom-float left-4 right-4 md:left-auto md:right-6 md:w-96 z-40 bg-[var(--bg-surface)] border border-[var(--accent-primary-border)] rounded-xl p-3 flex items-center justify-between gap-3 theme-surface"
+      className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-4 left-3 right-3 md:left-auto md:right-6 md:w-96 z-40 bg-[var(--bg-surface)] border border-[var(--accent-primary-border)] rounded-xl p-3 flex items-center justify-between gap-3 theme-surface"
       style={{ boxShadow: 'var(--shadow-elevated)' }}
     >
       <div className="flex items-center gap-2.5 min-w-0">
