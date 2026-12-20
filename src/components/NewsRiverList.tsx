@@ -212,6 +212,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
               : `NEW DISPATCHES ABOVE (${dividerInfo.newCount}) · LAST SEEN ${cutoffLabel}`}
           </span>
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               onMarkCaughtUp();

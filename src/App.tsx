@@ -488,6 +488,7 @@ export default function App() {
   const freshArrivalTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const autoDeepPulledRef = useRef<Set<string>>(new Set());
   const rawRiverRef = useRef<NewsItem[]>([]);
+  const latestRiverTsRef = useRef<number>(0);
 
   const markFreshArrivals = useCallback((ids: string[]) => {
     if (!ids || ids.length === 0) return;
@@ -668,10 +669,10 @@ export default function App() {
   }, [newWireAlertCount]);
 
   const handleMarkCaughtUp = useCallback(() => {
-    const now = Date.now();
-    setSessionDividerTs(now);
+    const caughtUpTs = Math.max(Date.now(), latestRiverTsRef.current);
+    setSessionDividerTs(caughtUpTs);
     try {
-      localStorage.setItem(LAST_SEEN_STORAGE_KEY, String(now));
+      localStorage.setItem(LAST_SEEN_STORAGE_KEY, String(caughtUpTs));
     } catch {}
   }, []);
 
@@ -1245,6 +1246,13 @@ export default function App() {
       bookmarked: Boolean(savedSnapshots[item.id]),
     }));
   }, [clusteredRiver, savedSnapshots, filters.clusterMode, rawRiverWithBookmarks]);
+
+  useEffect(() => {
+    latestRiverTsRef.current = processedRiver.reduce((max, it) => {
+      const t = new Date(it.publishedAt).getTime();
+      return !Number.isNaN(t) && t > max ? t : max;
+    }, 0);
+  }, [processedRiver]);
 
   const savedSnapshotsRef = useRef(savedSnapshots);
   savedSnapshotsRef.current = savedSnapshots;
