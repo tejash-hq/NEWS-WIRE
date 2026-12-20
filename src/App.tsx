@@ -1840,24 +1840,23 @@ export default function App() {
         onToggleSpikeBar={() => setIsSpikeBarVisible((prev) => !prev)}
       />
 
-      {/* EWMA Z-Score Cross-Publisher Topic Spike Radar (Collapsible) */}
-      {isSpikeBarVisible && (
-        <TopicSpikeBar
-          spikes={topicSpikes}
-          activeSpikeTerm={filters.spikeTerm || null}
-          onSelectTerm={(term) =>
-            setFilters((prev) => ({
-              ...prev,
-              spikeTerm:
-                (prev.spikeTerm || '').trim().toLowerCase() === term.toLowerCase()
-                  ? null
-                  : term,
-            }))
-          }
-          onClearTerm={() => setFilters((prev) => ({ ...prev, spikeTerm: null }))}
-          onDismiss={() => setIsSpikeBarVisible(false)}
-        />
-      )}
+      {/* EWMA Z-Score Cross-Publisher Topic Spike Radar (Always Mounted for Smooth Collapse) */}
+      <TopicSpikeBar
+        spikes={topicSpikes}
+        activeSpikeTerm={filters.spikeTerm || null}
+        isVisible={isSpikeBarVisible}
+        onSelectTerm={(term) =>
+          setFilters((prev) => ({
+            ...prev,
+            spikeTerm:
+              (prev.spikeTerm || '').trim().toLowerCase() === term.toLowerCase()
+                ? null
+                : term,
+          }))
+        }
+        onClearTerm={() => setFilters((prev) => ({ ...prev, spikeTerm: null }))}
+        onDismiss={() => setIsSpikeBarVisible(false)}
+      />
 
       {/* Google News Search Feedback Strip */}
       {googleNewsNotice && (
