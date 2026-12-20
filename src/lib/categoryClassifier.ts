@@ -99,7 +99,7 @@ const CULTURE_CUE_REGEX =
   /\b(architecture biennale|architecture|art exhibition|contemporary art|literature|literary festival|booker|pulitzer|museum|heritage|gallery|biennale|sculpture|classical music|theatre festival)\b/i;
 
 const SPORTS_STRONG_REGEX =
-  /\b(cricket|ipl|bcci|t20|t20i|odi|wickets?|kohli|rohit sharma|bumrah|shubman gill|dhoni|suryakumar|premier league|champions league|europa league|fifa|la liga|bundesliga|serie a|messi|ronaldo|mbappe|haaland|formula 1|grand prix|verstappen|hamilton|wimbledon|grand slam|french open|us open|australian open|atp|wta|djokovic|alcaraz|sinner|nadal|nba|olympics|paralympics|badminton|bwf|pv sindhu|lakshya sen|chess|fide|gukesh|praggnanandhaa|carlsen|indian super league|pro kabaddi|test cricket|test match|test series|cricket match|odi match|t20 match|world cup|strike rate|hockey india)\b/i;
+  /\b(cricket|ipl|bcci|t20|t20i|odi|wickets?|kohli|rohit sharma|bumrah|shubman gill|dhoni|suryakumar|premier league|champions league|europa league|fifa|la liga|bundesliga|serie a|messi|ronaldo|mbappe|haaland|formula 1|grand prix|verstappen|hamilton|wimbledon|grand slam|french open|us open|australian open|atp|wta|djokovic|alcaraz|sinner|nadal|nba|nfl|nhl|mlb|ncaa|cfp|cotton bowl|super bowl|touchdown|quarterfinal|semifinal|wtl|pkl|isl|steelers|ravens|blackhawks|lakers|celtics|warriors|yankees|dodgers|olympics|paralympics|badminton|bwf|pv sindhu|lakshya sen|chess|fide|gukesh|praggnanandhaa|carlsen|indian super league|pro kabaddi|test cricket|test match|test series|cricket match|odi match|t20 match|world cup|strike rate|hockey india)\b/i;
 
 const INDIA_MARKETS_STRONG_REGEX =
   /\b(sensex|nifty|bank nifty|bse|nse|sebi|rbi|repo rate|mpc|dalal street|gift nifty|fii|fiis|dii|diis|rupee|inr|lakh crore|crore|irdai|nclt|nclat|ibbi|gst collection|ipo allotment|grey market|gmp|f&o|upper circuit|lower circuit|midcap|smallcap|mutual fund|amfi|sip inflows?)\b/i;
@@ -222,7 +222,7 @@ export function classifyStoryCategory(
   };
 
   // Strong 2x Title vs 1x Summary Scoring
-  applyWeightedRegex('sports', SPORTS_STRONG_REGEX, 6.0, 3.0);
+  applyWeightedRegex('sports', SPORTS_STRONG_REGEX, 6.0, 3.5);
   applyWeightedRegex('entertainment', ENTERTAINMENT_STRONG_REGEX, 6.0, 3.0);
 
   // India Markets Strong (never misroute film box-office crores into India Markets)

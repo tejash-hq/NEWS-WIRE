@@ -151,6 +151,15 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
                 </span>
               )}
 
+              {typeof item.quantScore === 'number' && (
+                <span
+                  className="font-display inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider tabular-nums bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]"
+                  title={item.quantReason || 'Priority Score'}
+                >
+                  QUANT {item.quantScore}
+                </span>
+              )}
+
               {signalTags.slice(0, 2).map((sig) => (
                 <span
                   key={sig}

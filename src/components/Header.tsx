@@ -1177,9 +1177,17 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Saved Bookmarks */}
           <button
             onClick={onOpenBookmarks}
-            className="font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer"
+            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer ${
+              bookmarkedCount === 0
+                ? 'text-[var(--text-muted)] opacity-70 hover:opacity-100 hover:text-[var(--text-primary)]'
+                : 'text-[var(--text-primary)]'
+            }`}
           >
-            <BookmarkCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <BookmarkCheck
+              className={`w-3.5 h-3.5 ${
+                bookmarkedCount === 0 ? 'text-[var(--text-muted)]' : 'text-[var(--accent-primary)]'
+              }`}
+            />
             <span>SAVED ({bookmarkedCount})</span>
           </button>
         </div>

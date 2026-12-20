@@ -11,6 +11,10 @@ import {
 import { getSafeExternalUrl } from '../lib/urlUtils';
 import { speechController } from '../lib/speechController';
 import {
+  synthesizeClusterTextRankBrief,
+  recordUserStoryAffinity,
+} from '../lib/wireQuantEngine';
+import {
   X,
   ExternalLink,
   Play,
@@ -70,6 +74,8 @@ interface ArticleReaderModalProps {
   onClose: () => void;
   onToggleBookmark: (id: string) => void;
   allRiverItems: NewsItem[];
+  rawRiverItems?: NewsItem[];
+  watchlistKeywords?: string[];
   onSelectRelatedStory: (item: NewsItem) => void;
 }
 
@@ -78,6 +84,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   onClose,
   onToggleBookmark,
   allRiverItems,
+  rawRiverItems,
+  watchlistKeywords = [],
   onSelectRelatedStory,
 }) => {
   const [activeTab, setActiveTab] = useState<'brief' | 'sources'>('brief');
@@ -109,6 +117,44 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     return buildDeterministicBrief(item, allRiverItems);
   }, [item, allRiverItems]);
 
+  const textRankSynthesis = useMemo(() => {
+    if (!item) return null;
+    const clustered = item.clusteredSources || [];
+    const lookupPool = rawRiverItems && rawRiverItems.length > 0 ? rawRiverItems : allRiverItems;
+    const byId = new Map<string, NewsItem>();
+    for (let i = 0; i < lookupPool.length; i++) {
+      byId.set(lookupPool[i].id, lookupPool[i]);
+    }
+    const corroboratingItems: NewsItem[] = clustered.map((src) => {
+      const fullMatch = byId.get(src.id);
+      if (fullMatch) return fullMatch;
+      return {
+        id: src.id,
+        title: src.title,
+        summary: '',
+        fullContent: '',
+        source: src.source,
+        category: item.category,
+        urgency: item.urgency,
+        timestamp: src.timestamp,
+        publishedAt: src.publishedAt,
+        url: src.url,
+        readTime: '1 min read',
+        isGoogleNews: src.isGoogleNews,
+      };
+    });
+    const activeExtractedParagraphs =
+      extractedArticle &&
+      extractedArticle.url === item.url?.trim() &&
+      extractedArticle.paragraphs.length >= 2
+        ? extractedArticle.paragraphs
+        : undefined;
+    return synthesizeClusterTextRankBrief(item, corroboratingItems, {
+      extractedParagraphs: activeExtractedParagraphs,
+      watchlistKeywords,
+    });
+  }, [item, rawRiverItems, allRiverItems, extractedArticle, watchlistKeywords]);
+
   const handleToggleAutoExtract = useCallback(() => {
     setAutoExtractEnabled((prev) => {
       const next = !prev;
@@ -138,6 +184,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       const payload = (await res.json()) as ExtractedArticlePayload;
       if (payload && payload.success) {
         cacheExtractedClient(rawUrl, payload);
+        if (item) {
+          recordUserStoryAffinity(item, 1.4);
+        }
         if (activeExtractUrlRef.current === rawUrl) {
           setExtractedArticle(payload);
         }
@@ -167,7 +216,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         setIsExtracting(false);
       }
     }
-  }, [item?.url]);
+  }, [item]);
 
   useEffect(() => {
     const unsubscribe = speechController.subscribe((snap) => {
@@ -191,6 +240,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
   useEffect(() => {
     if (!item) return;
+    recordUserStoryAffinity(item, 1.0);
     setActiveTab('brief');
     speechController.stop('reader');
     const rawUrl = item.url?.trim() || '';
@@ -604,13 +654,42 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
                 <div className="p-4 space-y-3">
                   {/* 01 Lead Dispatch */}
-                  <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--accent-primary-border)] space-y-1">
-                    <div className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-primary)]">
-                      01 · LEAD DISPATCH
+                  <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--accent-primary-border)] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-primary)]">
+                        01 · LEAD DISPATCH
+                      </span>
+                      {textRankSynthesis && textRankSynthesis.rankedPoints.length >= 1 && (
+                        <span className="font-display text-[9px] font-extrabold uppercase tracking-wider tabular-nums px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
+                          TEXTRANK · {textRankSynthesis.wiresSynthesizedCount}{' '}
+                          {textRankSynthesis.wiresSynthesizedCount === 1 ? 'WIRE' : 'WIRES'}
+                        </span>
+                      )}
                     </div>
                     <p className="font-body text-xs sm:text-[13px] font-semibold text-[var(--text-primary)] leading-relaxed">
                       {deterministicBrief.leadDispatch}
                     </p>
+                    {textRankSynthesis && textRankSynthesis.rankedPoints.length >= 2 && (
+                      <ul className="space-y-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
+                        {textRankSynthesis.rankedPoints.slice(0, 3).map((pt, idx) => (
+                          <li
+                            key={`${pt.source}-${idx}`}
+                            className="font-body text-[12px] text-[var(--text-secondary)] leading-relaxed flex items-start gap-2"
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] shrink-0 mt-1.5"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0">
+                              <span>{pt.text}</span>{' '}
+                              <span className="font-display text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] whitespace-nowrap">
+                                [{pt.source}]
+                              </span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
 
                   {/* 02 Corroboration & Coverage */}

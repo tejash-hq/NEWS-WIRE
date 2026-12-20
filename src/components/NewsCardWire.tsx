@@ -1,7 +1,7 @@
 import React from 'react';
 import { NewsItem } from '../types';
 import { ExternalLink, Bookmark, BookmarkCheck, Flame, Zap } from 'lucide-react';
-import { formatISTTime } from '../lib/timeUtils';
+import { formatISTTime, formatWireTimeCompact } from '../lib/timeUtils';
 import { sanitizeNewsText } from '../lib/stringUtils';
 import { getPublisherMeta } from '../lib/storyIntelligence';
 import { getSafeExternalUrl } from '../lib/urlUtils';
@@ -36,7 +36,8 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
     activeSourceFilter = 'all',
     isFreshArrival = false,
   }) => {
-    const istTime = formatISTTime(item.publishedAt, item.timestamp);
+    const fullIstTime = formatISTTime(item.publishedAt, item.timestamp);
+    const compactTime = formatWireTimeCompact(item.publishedAt);
     const pubMeta = getPublisherMeta(item.source);
     const clusterCount = item.clusteredSources?.length || 0;
     const watchlistMatches = item.matchedWatchlist || [];
@@ -58,10 +59,17 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
       ? 'border-l-[3px] border-l-[var(--accent-warning)]'
       : '';
 
+    const clusterPillClass =
+      clusterCount >= 5
+        ? isSurge
+          ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border border-[var(--accent-warning-border)] px-1.5 py-0.2 rounded'
+          : 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] px-1.5 py-0.2 rounded'
+        : 'text-[var(--text-primary)]';
+
     return (
       <div
         onClick={() => onOpenStory(item)}
-        className={`wire-row-opt group border-b border-[var(--border-subtle)] px-3 py-2.5 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 text-xs ${
+        className={`wire-row-opt group border-b border-[var(--border-subtle)] px-3 py-2 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 text-xs ${
           isSelected
             ? 'bg-[var(--bg-hover)]'
             : isFocused
@@ -69,39 +77,53 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
-        {/* Left Terminal Columns: Timestamp + FLASH + Category */}
-        <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
-          <span className="font-body font-semibold tabular-nums text-[var(--text-primary)] text-[11px] sm:text-xs w-[86px] sm:w-[92px] shrink-0">
-            {istTime}
+        {/* Fixed Terminal Columns on sm+: Time (72px) + Category (76px) */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <span
+            title={fullIstTime}
+            className="font-body font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)] text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap"
+          >
+            {compactTime}
           </span>
 
-          {isFlash && (
-            <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-urgent-border)] uppercase text-[9px] sm:text-[10px] shrink-0">
-              <Flame className="w-2.5 h-2.5" />
-              FLASH
-            </span>
-          )}
-
-          {isSurge && (
-            <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-warning-border)] uppercase text-[9px] sm:text-[10px] shrink-0">
-              <Zap className="w-2.5 h-2.5" />
-              SURGE
-            </span>
-          )}
-
-          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] w-[84px] whitespace-nowrap tracking-wider">
+          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] sm:w-[76px] whitespace-nowrap tracking-wider">
             [{formatCategoryShort(item.category)}]
           </span>
         </div>
 
-        {/* Center Headline */}
+        {/* Column 3: Strict Aligned Headline Cell with Inline Priority Badges */}
         <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
-          <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight break-words">
-            {sanitizeNewsText(item.title)}
-          </span>
+          <div className="min-w-0 flex-1 flex items-center gap-1.5">
+            {isFlash && (
+              <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-urgent-border)] uppercase text-[9px] shrink-0 leading-none">
+                <Flame className="w-2.5 h-2.5" />
+                FLASH
+              </span>
+            )}
 
-          {/* Right Clickable Publisher + Actions */}
-          <div className="flex items-center gap-2 shrink-0 ml-auto pl-2">
+            {isSurge && (
+              <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-warning-border)] uppercase text-[9px] shrink-0 leading-none">
+                <Zap className="w-2.5 h-2.5" />
+                SURGE
+              </span>
+            )}
+
+            {typeof item.quantScore === 'number' && (
+              <span
+                className="font-display inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider tabular-nums bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] whitespace-nowrap shrink-0 leading-none"
+                title={item.quantReason || 'Priority Score'}
+              >
+                QUANT {item.quantScore}
+              </span>
+            )}
+
+            <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight break-words">
+              {sanitizeNewsText(item.title)}
+            </span>
+          </div>
+
+          {/* Column 4: Right Publisher & Graduated Corroboration Rail */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto pl-2">
             {primarySignalTag && (
               <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded font-display text-[9px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] whitespace-nowrap">
                 {primarySignalTag}
@@ -140,7 +162,10 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
                 </span>
               )}
               {clusterCount > 0 && (
-                <span className="font-body font-bold tabular-nums text-[10px] text-[var(--text-primary)]">
+                <span
+                  className={`font-body font-bold tabular-nums text-[10px] leading-tight ${clusterPillClass}`}
+                  title={`Corroborated by ${clusterCount + 1} publishers`}
+                >
                   +{clusterCount}
                 </span>
               )}
@@ -177,3 +202,4 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
 );
 
 NewsCardWire.displayName = 'NewsCardWire';
+

@@ -1136,6 +1136,24 @@ export function formatCategoryLabel(category: NewsCategory): string {
 /**
  * STRICT CHRONOLOGICAL STREAM PIPELINE (Zero throttling, zero capping, zero source reordering):
  */
+export function buildItemSearchText(
+  item: Pick<NewsItem, 'title' | 'summary' | 'source' | 'tags' | 'clusteredSources'>
+): string {
+  const parts: string[] = [item.title || '', item.summary || '', item.source || ''];
+  if (item.tags && item.tags.length > 0) {
+    for (let i = 0; i < item.tags.length; i++) {
+      parts.push(item.tags[i]);
+    }
+  }
+  if (item.clusteredSources && item.clusteredSources.length > 0) {
+    for (let i = 0; i < item.clusteredSources.length; i++) {
+      const c = item.clusteredSources[i];
+      parts.push(c.source || '', c.title || '');
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
 export function processNewsRiver(
   items: NewsItem[],
   watchlistKeywords: string[],
@@ -1200,6 +1218,7 @@ export function processNewsRiver(
       return {
         ...finalized,
         matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),
+        _searchText: buildItemSearchText(finalized),
       };
     });
   }
@@ -1338,6 +1357,7 @@ export function processNewsRiver(
     return {
       ...finalized,
       matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),
+      _searchText: buildItemSearchText(finalized),
     };
   });
 }

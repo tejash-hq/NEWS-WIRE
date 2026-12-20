@@ -197,12 +197,22 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
               </span>
             </div>
 
-            {(!imageUrl && isSurge) || signalTags.length > 0 ? (
+            {(!imageUrl && isSurge) ||
+            typeof item.quantScore === 'number' ||
+            signalTags.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {!imageUrl && isSurge && (
                   <span className="font-display inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider text-[var(--accent-warning)] bg-[var(--accent-warning-soft)] border border-[var(--accent-warning-border)]">
                     <Zap className="w-2.5 h-2.5" />
                     SURGE · {wireCount}W/{surgeMins}m
+                  </span>
+                )}
+                {typeof item.quantScore === 'number' && (
+                  <span
+                    className="font-display inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider tabular-nums bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]"
+                    title={item.quantReason || 'Priority Score'}
+                  >
+                    QUANT {item.quantScore}
                   </span>
                 )}
                 {signalTags.slice(0, 2).map((sig) => (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { AnimatePresence } from 'motion/react';
 import {
   NewsItem,
@@ -15,6 +15,7 @@ import { BreakingSurgeRibbon } from './components/BreakingSurgeRibbon';
 import { Header } from './components/Header';
 import { RiverStatsBanner } from './components/RiverStatsBanner';
 import { TopicFilters } from './components/TopicFilters';
+import { TopicSpikeBar } from './components/TopicSpikeBar';
 import { NewsRiverList } from './components/NewsRiverList';
 import { ArticleReaderModal } from './components/ArticleReaderModal';
 import { WireDigestModal } from './components/WireDigestModal';
@@ -30,6 +31,11 @@ import {
 } from './lib/storyIntelligence';
 import { classifyStoryCategory } from './lib/categoryClassifier';
 import { matchesTickerSymbol } from './lib/tickerIntelligence';
+import {
+  computeTopicVelocitySpikes,
+  rankRiverByPriority,
+  recordUserStoryAffinity,
+} from './lib/wireQuantEngine';
 import { speechController } from './lib/speechController';
 import {
   loadThemePrefs,
@@ -56,6 +62,17 @@ const LEGACY_BOOKMARKS_STORAGE_KEY = 'news_river_bookmarks';
 const RIVER_CACHE_STORAGE_KEY = 'live_wire_cached_river_v2';
 const VIEW_DENSITY_STORAGE_KEY = 'live_wire_view_density_v1';
 const FLOOD_GUARD_STORAGE_KEY = 'live_wire_flood_guard_v1';
+const SPIKE_BAR_STORAGE_KEY = 'live_wire_show_spike_bar_v1';
+
+function loadSpikeBarPref(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const val = localStorage.getItem(SPIKE_BAR_STORAGE_KEY);
+    return val === null ? true : val === 'true';
+  } catch {
+    return true;
+  }
+}
 const MAX_CACHED_RIVER_ITEMS = 250;
 const MAX_CLIENT_RIVER_ITEMS = 8000;
 const MAX_SAVED_SNAPSHOTS = 200;
@@ -296,8 +313,11 @@ export default function App() {
     watchlistOnly: false,
     tickerSymbol: null,
     clusterMode: 'clustered',
+    sortMode: 'chrono',
+    spikeTerm: null,
     floodGuard: loadFloodGuardPref(),
   }));
+  const [isSpikeBarVisible, setIsSpikeBarVisible] = useState<boolean>(loadSpikeBarPref);
 
   useEffect(() => {
     try {
@@ -306,6 +326,17 @@ export default function App() {
       // ignore storage errors
     }
   }, [filters.floodGuard]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SPIKE_BAR_STORAGE_KEY, String(isSpikeBarVisible));
+    } catch {
+      // ignore storage errors
+    }
+  }, [isSpikeBarVisible]);
+
+  // Keep pill/chip selection instant (0ms visual feedback) while deferring heavy list passes
+  const deferredFilters = useDeferredValue(filters);
 
   const handleApplyWorkspace = useCallback((ws: DeskWorkspace) => {
     const rawCat = ws.filters.category;
@@ -1192,10 +1223,21 @@ export default function App() {
     }));
   }, [clusteredRiver, savedSnapshots, filters.clusterMode, rawRiverWithBookmarks]);
 
+  const savedSnapshotsRef = useRef(savedSnapshots);
+  savedSnapshotsRef.current = savedSnapshots;
+
   // Toggle snapshot bookmark
   const handleToggleBookmark = useCallback(
     (id: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation();
+      const wasSaved = Boolean(savedSnapshotsRef.current[id]);
+      if (!wasSaved) {
+        const addedItem =
+          processedRiver.find((it) => it.id === id) || items.find((it) => it.id === id);
+        if (addedItem) {
+          recordUserStoryAffinity(addedItem, 1.8);
+        }
+      }
       setSavedSnapshots((prev) => {
         if (prev[id]) {
           const next = { ...prev };
@@ -1311,67 +1353,85 @@ export default function App() {
     }
   };
 
-  // 3. Apply UI Filters (Strict chronological publish-time descending order preserved)
+  // 2.5. Streaming EWMA Z-Score Topic Spike Radar (only recomputes when processedRiver changes)
+  const topicSpikes = useMemo(() => computeTopicVelocitySpikes(processedRiver), [processedRiver]);
+
+  // 3. Apply UI Filters (Strict chronological publish-time descending order preserved by default;
+  // switches to Okapi BM25 + exponential time-decay priority rank only when sortMode === 'priority')
   // Automatically promote & unbundle raw per-publisher articles whenever filters.source !== 'all' or clusterMode === 'raw'
   const filteredItems = useMemo(() => {
     const activeRiver =
-      filters.source !== 'all' || filters.clusterMode === 'raw'
+      deferredFilters.source !== 'all' || deferredFilters.clusterMode === 'raw'
         ? rawRiverWithBookmarks
         : processedRiver;
     const nowMs = Date.now();
-    const todayISTKey = filters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
+    const todayISTKey =
+      deferredFilters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
     const sourceFilterLower =
-      filters.source !== 'all' ? filters.source.trim().toLowerCase() : '';
+      deferredFilters.source !== 'all' ? deferredFilters.source.trim().toLowerCase() : '';
     const sourceFilterCanonical = sourceFilterLower
-      ? getPublisherMeta(filters.source).canonicalKey
+      ? getPublisherMeta(deferredFilters.source).canonicalKey
       : '';
-    const searchTokens = filters.searchQuery
+    const searchTokens = deferredFilters.searchQuery
       .trim()
       .toLowerCase()
       .split(/\s+/)
       .filter(Boolean);
+    const spikeTermLower = (deferredFilters.spikeTerm || '').trim().toLowerCase();
 
     const matched = activeRiver.filter((item) => {
-      if (filters.category !== 'all' && item.category !== filters.category) {
+      if (deferredFilters.category !== 'all' && item.category !== deferredFilters.category) {
         return false;
       }
       if (
-        filters.category !== 'all' &&
-        filters.subFilter !== 'all' &&
-        !matchesDeskSubFilter(item, filters.subFilter)
+        deferredFilters.category !== 'all' &&
+        deferredFilters.subFilter !== 'all' &&
+        !matchesDeskSubFilter(item, deferredFilters.subFilter)
       ) {
         return false;
       }
-      if (filters.urgency === 'flash_or_surge') {
+      if (deferredFilters.urgency === 'flash_or_surge') {
         if (item.urgency !== 'flash' && !item.isSurge) {
           return false;
         }
-      } else if (filters.urgency === 'surge') {
+      } else if (deferredFilters.urgency === 'surge') {
         if (!item.isSurge) {
           return false;
         }
-      } else if (filters.urgency !== 'all' && item.urgency !== filters.urgency) {
-        return false;
-      }
-      if (filters.tickerSymbol && !matchesTickerSymbol(item, filters.tickerSymbol)) {
+      } else if (
+        deferredFilters.urgency !== 'all' &&
+        item.urgency !== deferredFilters.urgency
+      ) {
         return false;
       }
       if (
-        filters.watchlistOnly &&
+        deferredFilters.tickerSymbol &&
+        !matchesTickerSymbol(item, deferredFilters.tickerSymbol)
+      ) {
+        return false;
+      }
+      if (
+        deferredFilters.watchlistOnly &&
         (!item.matchedWatchlist || item.matchedWatchlist.length === 0)
       ) {
         return false;
       }
-      if (filters.timeRange !== 'all_day') {
+      if (deferredFilters.timeRange !== 'all_day') {
         const pubMs = new Date(item.publishedAt).getTime();
         if (Number.isNaN(pubMs)) return false;
-        if (filters.timeRange === 'last_hour' && nowMs - pubMs > 60 * 60 * 1000) {
+        if (deferredFilters.timeRange === 'last_hour' && nowMs - pubMs > 60 * 60 * 1000) {
           return false;
         }
-        if (filters.timeRange === 'past_3_hours' && nowMs - pubMs > 3 * 60 * 60 * 1000) {
+        if (
+          deferredFilters.timeRange === 'past_3_hours' &&
+          nowMs - pubMs > 3 * 60 * 60 * 1000
+        ) {
           return false;
         }
-        if (filters.timeRange === 'morning' && getISTDateKey(new Date(pubMs)) !== todayISTKey) {
+        if (
+          deferredFilters.timeRange === 'morning' &&
+          getISTDateKey(new Date(pubMs)) !== todayISTKey
+        ) {
           return false;
         }
       }
@@ -1390,19 +1450,15 @@ export default function App() {
           return false;
         }
       }
-      if (searchTokens.length > 0) {
-        const searchableText = [
-          item.title,
-          item.summary,
-          item.source,
-          ...(item.tags || []),
-          ...(item.clusteredSources || []).flatMap((c) => [c.source, c.title]),
-        ]
-          .join(' ')
-          .toLowerCase();
-
-        for (const token of searchTokens) {
-          if (!searchableText.includes(token)) {
+      if (spikeTermLower || searchTokens.length > 0) {
+        const searchableText =
+          item._searchText ||
+          `${item.title} ${item.summary} ${item.source}`.toLowerCase();
+        if (spikeTermLower && !searchableText.includes(spikeTermLower)) {
+          return false;
+        }
+        for (let t = 0; t < searchTokens.length; t++) {
+          if (!searchableText.includes(searchTokens[t])) {
             return false;
           }
         }
@@ -1410,57 +1466,77 @@ export default function App() {
       return true;
     });
 
-    if (filters.floodGuard && filters.source === 'all') {
+    if (deferredFilters.sortMode === 'priority') {
+      return rankRiverByPriority(matched, activeRiver, {
+        searchQuery: deferredFilters.searchQuery || deferredFilters.spikeTerm || '',
+      }).rankedItems;
+    }
+    if (deferredFilters.floodGuard && deferredFilters.source === 'all') {
       return applyFloodGuardPacing(matched);
     }
     return matched;
-  }, [processedRiver, rawRiverWithBookmarks, filters]);
+  }, [processedRiver, rawRiverWithBookmarks, deferredFilters]);
 
-  // Terminal Wall items respect all global filters (search, timeRange, ticker, urgency, watchlist, source)
+  // Terminal Wall items respect all global filters (search, spikeTerm, timeRange, ticker, urgency, watchlist, source)
   // while letting the 3 independent columns classify desks by category.
   const wallItems = useMemo(() => {
     if (density !== 'terminal_wall') return filteredItems;
     const activeRiver =
-      filters.source !== 'all' || filters.clusterMode === 'raw'
+      deferredFilters.source !== 'all' || deferredFilters.clusterMode === 'raw'
         ? rawRiverWithBookmarks
         : processedRiver;
     const nowMs = Date.now();
-    const todayISTKey = filters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
+    const todayISTKey =
+      deferredFilters.timeRange === 'morning' ? getISTDateKey(new Date(nowMs)) : '';
     const sourceFilterLower =
-      filters.source !== 'all' ? filters.source.trim().toLowerCase() : '';
+      deferredFilters.source !== 'all' ? deferredFilters.source.trim().toLowerCase() : '';
     const sourceFilterCanonical = sourceFilterLower
-      ? getPublisherMeta(filters.source).canonicalKey
+      ? getPublisherMeta(deferredFilters.source).canonicalKey
       : '';
-    const searchTokens = filters.searchQuery
+    const searchTokens = deferredFilters.searchQuery
       .trim()
       .toLowerCase()
       .split(/\s+/)
       .filter(Boolean);
+    const spikeTermLower = (deferredFilters.spikeTerm || '').trim().toLowerCase();
 
     const matchedWall = activeRiver.filter((item) => {
-      if (filters.urgency === 'flash_or_surge') {
+      if (deferredFilters.urgency === 'flash_or_surge') {
         if (item.urgency !== 'flash' && !item.isSurge) return false;
-      } else if (filters.urgency === 'surge') {
+      } else if (deferredFilters.urgency === 'surge') {
         if (!item.isSurge) return false;
-      } else if (filters.urgency !== 'all' && item.urgency !== filters.urgency) {
-        return false;
-      }
-      if (filters.tickerSymbol && !matchesTickerSymbol(item, filters.tickerSymbol)) {
+      } else if (
+        deferredFilters.urgency !== 'all' &&
+        item.urgency !== deferredFilters.urgency
+      ) {
         return false;
       }
       if (
-        filters.watchlistOnly &&
+        deferredFilters.tickerSymbol &&
+        !matchesTickerSymbol(item, deferredFilters.tickerSymbol)
+      ) {
+        return false;
+      }
+      if (
+        deferredFilters.watchlistOnly &&
         (!item.matchedWatchlist || item.matchedWatchlist.length === 0)
       ) {
         return false;
       }
-      if (filters.timeRange !== 'all_day') {
+      if (deferredFilters.timeRange !== 'all_day') {
         const pubMs = new Date(item.publishedAt).getTime();
         if (Number.isNaN(pubMs)) return false;
-        if (filters.timeRange === 'last_hour' && nowMs - pubMs > 60 * 60 * 1000) return false;
-        if (filters.timeRange === 'past_3_hours' && nowMs - pubMs > 3 * 60 * 60 * 1000)
+        if (deferredFilters.timeRange === 'last_hour' && nowMs - pubMs > 60 * 60 * 1000)
           return false;
-        if (filters.timeRange === 'morning' && getISTDateKey(new Date(pubMs)) !== todayISTKey)
+        if (
+          deferredFilters.timeRange === 'past_3_hours' &&
+          nowMs - pubMs > 3 * 60 * 60 * 1000
+        )
+          return false;
+        if (
+          deferredFilters.timeRange === 'morning' &&
+          getISTDateKey(new Date(pubMs)) !== todayISTKey
+        )
           return false;
       }
       if (sourceFilterLower) {
@@ -1475,28 +1551,30 @@ export default function App() {
         );
         if (!matchesPrimary && !matchesCluster) return false;
       }
-      if (searchTokens.length > 0) {
-        const searchableText = [
-          item.title,
-          item.summary,
-          item.source,
-          ...(item.tags || []),
-          ...(item.clusteredSources || []).flatMap((c) => [c.source, c.title]),
-        ]
-          .join(' ')
-          .toLowerCase();
-        for (const token of searchTokens) {
-          if (!searchableText.includes(token)) return false;
+      if (spikeTermLower || searchTokens.length > 0) {
+        const searchableText =
+          item._searchText ||
+          `${item.title} ${item.summary} ${item.source}`.toLowerCase();
+        if (spikeTermLower && !searchableText.includes(spikeTermLower)) {
+          return false;
+        }
+        for (let t = 0; t < searchTokens.length; t++) {
+          if (!searchableText.includes(searchTokens[t])) return false;
         }
       }
       return true;
     });
 
-    if (filters.floodGuard && filters.source === 'all') {
+    if (deferredFilters.sortMode === 'priority') {
+      return rankRiverByPriority(matchedWall, activeRiver, {
+        searchQuery: deferredFilters.searchQuery || deferredFilters.spikeTerm || '',
+      }).rankedItems;
+    }
+    if (deferredFilters.floodGuard && deferredFilters.source === 'all') {
       return applyFloodGuardPacing(matchedWall);
     }
     return matchedWall;
-  }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, filters]);
+  }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, deferredFilters]);
 
   const selectedStory = useMemo(() => {
     if (!selectedStoryId) return null;
@@ -1757,7 +1835,29 @@ export default function App() {
         onApplyWorkspace={handleApplyWorkspace}
         onSaveWorkspace={handleSaveWorkspace}
         onDeleteWorkspace={handleDeleteWorkspace}
+        spikeCount={topicSpikes.length}
+        isSpikeBarVisible={isSpikeBarVisible}
+        onToggleSpikeBar={() => setIsSpikeBarVisible((prev) => !prev)}
       />
+
+      {/* EWMA Z-Score Cross-Publisher Topic Spike Radar (Collapsible) */}
+      {isSpikeBarVisible && (
+        <TopicSpikeBar
+          spikes={topicSpikes}
+          activeSpikeTerm={filters.spikeTerm || null}
+          onSelectTerm={(term) =>
+            setFilters((prev) => ({
+              ...prev,
+              spikeTerm:
+                (prev.spikeTerm || '').trim().toLowerCase() === term.toLowerCase()
+                  ? null
+                  : term,
+            }))
+          }
+          onClearTerm={() => setFilters((prev) => ({ ...prev, spikeTerm: null }))}
+          onDismiss={() => setIsSpikeBarVisible(false)}
+        />
+      )}
 
       {/* Google News Search Feedback Strip */}
       {googleNewsNotice && (
@@ -1796,6 +1896,8 @@ export default function App() {
                 watchlistOnly: false,
                 tickerSymbol: null,
                 clusterMode: 'clustered',
+                sortMode: 'chrono',
+                spikeTerm: null,
                 floodGuard: prev.floodGuard,
               }))
             }
@@ -1833,6 +1935,8 @@ export default function App() {
             onClose={() => setSelectedStoryId(null)}
             onToggleBookmark={(id) => handleToggleBookmark(id)}
             allRiverItems={processedRiver}
+            rawRiverItems={rawRiverWithBookmarks}
+            watchlistKeywords={watchlistKeywords}
             onSelectRelatedStory={(story) => {
               const idx = filteredItems.findIndex((i) => i.id === story.id);
               if (idx >= 0) setFocusedIndex(idx);

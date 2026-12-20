@@ -1,0 +1,1061 @@
+import { NewsCategory, NewsItem } from '../types.js';
+import { getPublisherMeta } from './storyIntelligence.js';
+
+export const QUANT_AFFINITY_STORAGE_KEY = 'live_wire_quant_affinity_v1';
+const MAX_AFFINITY_TOKENS = 80;
+const AFFINITY_DECAY_PER_EVENT = 0.96;
+
+export interface TopicSpikeEntry {
+  term: string;
+  normalizedKey: string;
+  activeMentions: number;
+  distinctPublishers: number;
+  zScore: number;
+  multiplier: number;
+  hasFlashOrSurge: boolean;
+  dominantCategory: NewsCategory;
+  sparklineBuckets: number[];
+}
+
+export interface TextRankSynthesisPoint {
+  text: string;
+  source: string;
+  centralityScore: number;
+}
+
+export interface TextRankSynthesisResult {
+  leadSynthesis: string;
+  rankedPoints: TextRankSynthesisPoint[];
+  wiresSynthesizedCount: number;
+}
+
+export interface UserAffinityProfile {
+  tokens: Record<string, number>;
+  categories: Record<string, number>;
+  publishers: Record<string, number>;
+  updatedAt: number;
+}
+
+export interface QuantRankResult {
+  rankedItems: NewsItem[];
+  scoreMap: Map<string, { score: number; reason: string }>;
+}
+
+export interface Bm25CorpusIndex {
+  docCount: number;
+  avgdl: number;
+  dfMap: Map<string, number>;
+  idfMap: Map<string, number>;
+}
+
+const KNOWN_ACRONYMS = new Set([
+  'rbi', 'sebi', 'nse', 'bse', 'isro', 'fed', 'ecb', 'opec', 'nato', 'nasa',
+  'imf', 'wto', 'gst', 'upi', 'ipo', 'gdp', 'cpi', 'wpi', 'pmi', 'fii', 'dii',
+  'nclt', 'cci', 'irdai', 'fomc', 'boj', 'boe', 'sec', 'ai', 'ev', 'gpu', 'lng',
+  'un', 'unsc', 'eu', 'uk', 'us', 'bcci', 'ipl', 'f1', 'ott', 'ed', 'cbi', 'sc',
+]);
+
+const KNOWN_DISPLAY_ACRONYMS: Record<string, string> = {
+  rbi: 'RBI',
+  sebi: 'SEBI',
+  nse: 'NSE',
+  bse: 'BSE',
+  isro: 'ISRO',
+  fed: 'Fed',
+  ecb: 'ECB',
+  opec: 'OPEC',
+  nato: 'NATO',
+  nasa: 'NASA',
+  imf: 'IMF',
+  wto: 'WTO',
+  gst: 'GST',
+  upi: 'UPI',
+  ipo: 'IPO',
+  gdp: 'GDP',
+  cpi: 'CPI',
+  wpi: 'WPI',
+  pmi: 'PMI',
+  fii: 'FII',
+  dii: 'DII',
+  nclt: 'NCLT',
+  cci: 'CCI',
+  irdai: 'IRDAI',
+  fomc: 'FOMC',
+  boj: 'BOJ',
+  boe: 'BOE',
+  sec: 'SEC',
+  bcci: 'BCCI',
+  ipl: 'IPL',
+  ott: 'OTT',
+  unsc: 'UNSC',
+  supremecourt: 'Supreme Court',
+  nifty: 'Nifty',
+  sensex: 'Sensex',
+  brent: 'Brent',
+  gold: 'Gold',
+  rupee: 'Rupee',
+};
+
+const SPIKE_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after',
+  'amid', 'about', 'under', 'above', 'more', 'than', 'will', 'have', 'has', 'had',
+  'been', 'being', 'were', 'was', 'are', 'not', 'but', 'all', 'its', 'their', 'our',
+  'your', 'his', 'her', 'who', 'what', 'when', 'where', 'why', 'how', 'can', 'may',
+  'could', 'would', 'should', 'says', 'said', 'say', 'tell', 'tells', 'told',
+  'report', 'reports', 'reported', 'news', 'live', 'updates', 'update', 'latest',
+  'breaking', 'watch', 'video', 'today', 'just', 'now', 'new', 'first', 'next',
+  'top', 'big', 'key', 'here', 'know', 'check', 'out', 'off', 'back', 'down',
+  'near', 'still', 'also', 'very', 'much', 'most', 'some', 'such', 'only', 'then',
+  'them', 'they', 'there', 'these', 'those', 'while', 'during', 'between', 'through',
+  'against', 'before', 'since', 'until', 'without', 'within', 'india', 'indian',
+  'world', 'global', 'market', 'markets', 'stock', 'stocks', 'share', 'shares',
+  'year', 'years', 'day', 'days', 'week', 'weeks', 'month', 'months', 'time',
+  'story', 'full', 'details', 'ahead', 'set', 'get', 'gets', 'got', 'make', 'makes',
+  'made', 'take', 'takes', 'took', 'see', 'sees', 'seen', 'like', 'even', 'many',
+  'percent', 'pct', 'crore', 'lakh', 'billion', 'million', 'trillion', 'rs', 'inr',
+  'usd', 'price', 'prices', 'rate', 'rates', 'bank', 'banks', 'company', 'companies',
+  'firm', 'firms', 'govt', 'government', 'minister', 'chief', 'state', 'central',
+  'national', 'high', 'low', 'rise', 'rises', 'fall', 'falls', 'jump', 'jumps',
+  'drop', 'drops', 'gain', 'gains', 'loss', 'losses', 'hit', 'hits', 'open', 'opens',
+  'close', 'closes', 'plan', 'plans', 'deal', 'deals', 'move', 'moves', 'calls',
+  'call', 'seek', 'seeks', 'show', 'shows', 'find', 'finds', 'give', 'gives',
+  'hold', 'holds', 'keep', 'keeps', 'cut', 'cuts', 'hike', 'hikes', 'launches',
+  'launch', 'announces', 'announce', 'unveils', 'unveil', 'releases', 'release',
+  'reveals', 'reveal', 'warns', 'warn', 'orders', 'order', 'files', 'file',
+  'former', 'official', 'source', 'sources', 'reuters', 'bloomberg', 'cnbc',
+  'times', 'hindu', 'ndtv', 'mint', 'livemint', 'moneycontrol', 'economic',
+  'business', 'financial', 'express', 'standard', 'daily', 'post', 'herald',
+  'wire', 'press', 'pti', 'ani', 'pic', 'pics', 'photo', 'photos', 'read',
+  'why', 'who', 'where', 'when', 'how', 'what', 'which', 'best', 'good', 'bad',
+  'end', 'ends', 'start', 'starts', 'begins', 'begin', 'ahead', 'back', 'goes',
+  'going', 'want', 'wants', 'need', 'needs', 'must', 'part', 'way', 'ways',
+  'case', 'cases', 'issue', 'issues', 'talk', 'talks', 'meet', 'meets', 'meeting',
+  'win', 'wins', 'won', 'beat', 'beats', 'lost', 'lose', 'loses', 'two', 'three',
+  'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'one', 'last', 'past',
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september',
+  'october', 'november', 'december', 'week', 'session', 'trade', 'trading',
+  'level', 'levels', 'index', 'indices', 'data', 'growth', 'profit', 'revenue',
+  'quarter', 'quarterly', 'earnings', 'result', 'results', 'fund', 'funds',
+  'investor', 'investors', 'equity', 'equities', 'sector', 'group', 'board',
+  'court', 'police', 'house', 'power', 'right', 'rights', 'people', 'public',
+  'local', 'major', 'minor', 'early', 'late', 'long', 'short', 'real', 'work',
+  'city', 'country', 'region', 'global', 'south', 'north', 'east', 'west',
+  'women', 'woman', 'man', 'men', 'child', 'family', 'life', 'home', 'care',
+  'free', 'zero', 'half', 'third', 'second', 'fourth', 'fifth', 'next', 'again',
+  'around', 'across', 'behind', 'toward', 'towards', 'along', 'below', 'beyond',
+  'despite', 'whether', 'because', 'though', 'although', 'however', 'already',
+  'almost', 'always', 'never', 'often', 'every', 'other', 'another', 'both',
+  'each', 'much', 'less', 'least', 'own', 'same', 'able', 'possible', 'likely',
+  'night', 'nights', 'morning', 'evening', 'sale', 'sales', 'body', 'youth',
+  'person', 'station', 'states', 'cities', 'senate', 'senators', 'pm', 'cm',
+  'leader', 'party', 'star', 'stars', 'title', 'american', 'us', 'uk', 'worth',
+  'model', 'areas', 'wake', 'over', 'under', 'into', 'from', 'with',
+]);
+
+const QUANT_FIGURE_REGEX = /(?:₹|\$|€|£|%|\b(?:bps|basis points?|crore|lakh|billion|million|trillion|q[1-4]|fy\d{2,4})\b|\d+(?:\.\d+)?)/i;
+const SIGNAL_TRIGGER_REGEX = /\b(rbi|sebi|fed|ecb|supreme court|high court|repo rate|rate cut|rate hike|inflation|cpi|gdp|ipo|merger|acquisition|sanctions|ceasefire|airstrike|tariff|earnings|profit|dividend|verdict|circular|penalty)\b/i;
+
+function normalizeSimpleToken(raw: string): string {
+  const lower = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!lower) return '';
+  if (KNOWN_ACRONYMS.has(lower)) return lower;
+  if (lower.length > 5 && lower.endsWith('ing')) return lower.slice(0, -3);
+  if (lower.length > 4 && lower.endsWith('ies')) return `${lower.slice(0, -3)}y`;
+  if (lower.length > 4 && lower.endsWith('es') && !lower.endsWith('ses')) return lower.slice(0, -2);
+  if (lower.length > 4 && lower.endsWith('s') && !lower.endsWith('ss')) return lower.slice(0, -1);
+  return lower;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+  return isAsciiLetter(code) || isAsciiDigit(code);
+}
+
+function extractSpikeCandidates(rawTitle: string): { key: string; display: string }[] {
+  const out: { key: string; display: string }[] = [];
+  const seen = new Set<string>();
+  const len = rawTitle.length;
+  if (len === 0) return out;
+
+  if (
+    rawTitle.indexOf('Supreme Court') !== -1 ||
+    rawTitle.indexOf('supreme court') !== -1
+  ) {
+    seen.add('supremecourt');
+    out.push({ key: 'supremecourt', display: 'Supreme Court' });
+  }
+
+  let wordIdx = 0;
+  let pos = 0;
+  while (pos < len) {
+    // Skip whitespace
+    while (pos < len && rawTitle.charCodeAt(pos) <= 32) pos++;
+    if (pos >= len) break;
+    const wStart = pos;
+    while (pos < len && rawTitle.charCodeAt(pos) > 32) pos++;
+    let start = wStart;
+    let end = pos;
+    const currentWordIdx = wordIdx++;
+
+    // Trim leading non-alphanumeric
+    while (start < end && !isAsciiAlphaNum(rawTitle.charCodeAt(start))) start++;
+    if (end - start < 3) continue;
+
+    // Trim trailing non-alphanumeric and possessive 's / ’s
+    while (end > start && !isAsciiAlphaNum(rawTitle.charCodeAt(end - 1))) end--;
+    if (end - start >= 2) {
+      const last = rawTitle.charCodeAt(end - 1);
+      const prev = rawTitle.charCodeAt(end - 2);
+      if ((last === 115 || last === 83) && (prev === 39 || prev === 8217 || prev === 96)) {
+        end -= 2;
+        while (end > start && !isAsciiAlphaNum(rawTitle.charCodeAt(end - 1))) end--;
+      }
+    }
+    const clen = end - start;
+    if (clen < 3) continue;
+
+    let allCaps = true;
+    let hasUpperAfterFirst = false;
+    let hasLower = false;
+    let allLowerAfterFirst = true;
+    let hasLetter = false;
+    let hasNonLowerAlpha = false;
+    const firstCode = rawTitle.charCodeAt(start);
+    const firstIsUpper = firstCode >= 65 && firstCode <= 90;
+    if (firstCode >= 65 && firstCode <= 90) {
+      hasLetter = true;
+    } else if (firstCode >= 97 && firstCode <= 122) {
+      hasLetter = true;
+      allCaps = false;
+      hasLower = true;
+    } else {
+      allCaps = false;
+      hasNonLowerAlpha = true;
+    }
+
+    for (let k = start + 1; k < end; k++) {
+      const c = rawTitle.charCodeAt(k);
+      if (c >= 65 && c <= 90) {
+        hasLetter = true;
+        hasUpperAfterFirst = true;
+        allLowerAfterFirst = false;
+      } else if (c >= 97 && c <= 122) {
+        hasLetter = true;
+        allCaps = false;
+        hasLower = true;
+      } else if (c >= 48 && c <= 57) {
+        allCaps = false;
+        allLowerAfterFirst = false;
+      } else {
+        allCaps = false;
+        allLowerAfterFirst = false;
+        hasNonLowerAlpha = true;
+      }
+    }
+    if (!hasLetter) continue;
+
+    const cleaned = rawTitle.slice(start, end);
+    const lower = hasNonLowerAlpha
+      ? cleaned.toLowerCase().replace(/[^a-z0-9]/g, '')
+      : cleaned.toLowerCase();
+    if (lower.length < 3) continue;
+    if (SPIKE_STOPWORDS.has(lower)) continue;
+
+    const isKnownAcronym = KNOWN_ACRONYMS.has(lower);
+    const isAllCaps = allCaps && clen >= 2 && clen <= 6;
+    const isMixedProper = firstIsUpper && hasLower && hasUpperAfterFirst && !hasNonLowerAlpha;
+    const isCapitalized = firstIsUpper && allLowerAfterFirst && !hasNonLowerAlpha;
+
+    if (!isKnownAcronym && !isAllCaps && !isMixedProper && !isCapitalized) {
+      continue;
+    }
+    if (
+      currentWordIdx === 0 &&
+      !isKnownAcronym &&
+      !isAllCaps &&
+      !isMixedProper &&
+      !(lower in KNOWN_DISPLAY_ACRONYMS)
+    ) {
+      continue;
+    }
+
+    const key =
+      isKnownAcronym || isMixedProper || lower in KNOWN_DISPLAY_ACRONYMS
+        ? lower
+        : normalizeSimpleToken(lower);
+
+    if (!key || key.length < 3 || SPIKE_STOPWORDS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+
+    const display =
+      KNOWN_DISPLAY_ACRONYMS[key] ||
+      (isAllCaps || isMixedProper ? cleaned : cleaned.charAt(0).toUpperCase() + cleaned.slice(1));
+    out.push({ key, display });
+  }
+
+  return out;
+}
+
+interface TermAccumulator {
+  displayVotes: Map<string, number>;
+  buckets: Float64Array; // 24 x 30m buckets (0 = oldest, 23 = newest)
+  sparkline: Float64Array; // 12 x 1h buckets (0 = oldest, 11 = newest)
+  activeMentions: number;
+  activeWeight: number;
+  activePubs: Set<string>;
+  activePubCounts: Map<string, number>;
+  hasFlashOrSurge: boolean;
+  catCounts: Map<NewsCategory, number>;
+}
+
+/**
+ * Algorithm 1: Streaming EWMA & Z-Score Topic Spike Detector.
+ * Uses zero-allocation charCode entity scanning and per-source canonical key caching.
+ */
+export function computeTopicVelocitySpikes(
+  items: NewsItem[],
+  nowMs = Date.now(),
+  maxResults = 8
+): TopicSpikeEntry[] {
+  if (!items || items.length === 0) return [];
+
+  const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+  const BUCKET_MS = 30 * 60 * 1000;
+  const HOUR_MS = 60 * 60 * 1000;
+  const ALPHA = 0.22;
+  const ACTIVE_WINDOW_MIN_BUCKET = 22; // b=22..23 -> trailing 60 minutes
+
+  const termMap = new Map<string, TermAccumulator>();
+  const pubKeyCache = new Map<string, string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const pubMs = Date.parse(item.publishedAt);
+    if (!Number.isFinite(pubMs) || pubMs <= 0) continue;
+    const ageMs = nowMs - pubMs;
+    if (ageMs < -5 * 60 * 1000 || ageMs >= TWELVE_HOURS_MS) continue;
+
+    const clampedAgeMs = ageMs > 0 ? ageMs : 0;
+    const bucketIdx = Math.min(23, Math.max(0, 23 - Math.floor(clampedAgeMs / BUCKET_MS)));
+    const sparkIdx = Math.min(11, Math.max(0, 11 - Math.floor(clampedAgeMs / HOUR_MS)));
+    const isActiveBucket = bucketIdx >= ACTIVE_WINDOW_MIN_BUCKET;
+
+    const candidates = extractSpikeCandidates(item.title);
+    if (candidates.length === 0) continue;
+
+    let pubKey = pubKeyCache.get(item.source);
+    if (pubKey === undefined) {
+      pubKey = getPublisherMeta(item.source).canonicalKey;
+      pubKeyCache.set(item.source, pubKey);
+    }
+    const storyWeight = 1 + Math.min(3, item.clusteredSources?.length || 0) * 0.35;
+    const isHighSignal = item.urgency === 'flash' || Boolean(item.isSurge);
+
+    for (let c = 0; c < candidates.length; c++) {
+      const { key, display } = candidates[c];
+      let acc = termMap.get(key);
+      if (!acc) {
+        acc = {
+          displayVotes: new Map(),
+          buckets: new Float64Array(24),
+          sparkline: new Float64Array(12),
+          activeMentions: 0,
+          activeWeight: 0,
+          activePubs: new Set(),
+          activePubCounts: new Map(),
+          hasFlashOrSurge: false,
+          catCounts: new Map(),
+        };
+        termMap.set(key, acc);
+      }
+
+      acc.displayVotes.set(display, (acc.displayVotes.get(display) || 0) + 1);
+
+      if (isActiveBucket) {
+        const pubSeen = acc.activePubCounts.get(pubKey) || 0;
+        // Anti-spam guard: cap at most 2 mentions per single publisher in the active 60m window
+        if (pubSeen < 2) {
+          acc.activePubCounts.set(pubKey, pubSeen + 1);
+          acc.activePubs.add(pubKey);
+          acc.activeMentions++;
+          acc.activeWeight += storyWeight;
+          acc.buckets[bucketIdx] += storyWeight;
+          acc.sparkline[sparkIdx] += 1;
+        }
+        if (isHighSignal) acc.hasFlashOrSurge = true;
+        acc.catCounts.set(item.category, (acc.catCounts.get(item.category) || 0) + 1);
+      } else {
+        acc.buckets[bucketIdx] += storyWeight;
+        acc.sparkline[sparkIdx] += 1;
+      }
+    }
+  }
+
+  const scored: { entry: TopicSpikeEntry; rankScore: number }[] = [];
+
+  for (const [normalizedKey, acc] of termMap.entries()) {
+    const distinctPublishers = acc.activePubs.size;
+    if (acc.activeMentions < 3 || distinctPublishers < 2) continue;
+
+    // Historical baseline: b = 0..21 (eleven 60m-equivalent windows = 22 half-hour buckets)
+    let ewmaMean30 = acc.buckets[0];
+    let ewmaVar30 = 0;
+    for (let b = 1; b < ACTIVE_WINDOW_MIN_BUCKET; b++) {
+      const x = acc.buckets[b];
+      const diff = x - ewmaMean30;
+      ewmaMean30 += ALPHA * diff;
+      ewmaVar30 = (1 - ALPHA) * (ewmaVar30 + ALPHA * diff * diff);
+    }
+
+    // Scale 30-min baseline parameters to match the 60-min active window (2 buckets)
+    const mu = ewmaMean30 * 2;
+    const sigma = Math.sqrt(Math.max(0, ewmaVar30) * 2);
+    const sigmaEff = Math.max(sigma, Math.sqrt(Math.max(mu, 0.4)), 0.65);
+
+    const activeRate = acc.activeWeight;
+    const zScore = (activeRate - mu) / sigmaEff;
+    if (zScore < 1.6) continue;
+
+    const multiplier = activeRate / Math.max(mu, 0.35);
+
+    // Choose best display casing by vote count (preferring acronyms/mixed case on ties)
+    let bestDisplay = KNOWN_DISPLAY_ACRONYMS[normalizedKey] || normalizedKey;
+    let bestVotes = -1;
+    for (const [disp, votes] of acc.displayVotes.entries()) {
+      if (
+        votes > bestVotes ||
+        (votes === bestVotes && /[A-Z]{2}|[a-z][A-Z]/.test(disp) && !/[A-Z]{2}|[a-z][A-Z]/.test(bestDisplay))
+      ) {
+        bestVotes = votes;
+        bestDisplay = disp;
+      }
+    }
+
+    let dominantCategory: NewsCategory = 'india';
+    let maxCat = -1;
+    for (const [cat, cnt] of acc.catCounts.entries()) {
+      if (cnt > maxCat) {
+        maxCat = cnt;
+        dominantCategory = cat;
+      }
+    }
+
+    const sparklineBuckets: number[] = new Array(12);
+    for (let h = 0; h < 12; h++) {
+      sparklineBuckets[h] = acc.sparkline[h];
+    }
+
+    const roundedZ = Math.round(zScore * 10) / 10;
+    const roundedMult = Math.round(multiplier * 10) / 10;
+    const rankScore = zScore * Math.log2(1 + distinctPublishers);
+
+    scored.push({
+      rankScore,
+      entry: {
+        term: bestDisplay,
+        normalizedKey,
+        activeMentions: acc.activeMentions,
+        distinctPublishers,
+        zScore: roundedZ,
+        multiplier: roundedMult,
+        hasFlashOrSurge: acc.hasFlashOrSurge,
+        dominantCategory,
+        sparklineBuckets,
+      },
+    });
+  }
+
+  scored.sort((a, b) => b.rankScore - a.rankScore);
+  return scored.slice(0, maxResults).map((s) => s.entry);
+}
+
+// --- Shared lightweight tokenization for TextRank & BM25 ---
+function tokenizeQuantText(text: string): string[] {
+  if (!text) return [];
+  const raw = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/);
+  const tokens: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const w = raw[i];
+    if (!w) continue;
+    if (KNOWN_ACRONYMS.has(w)) {
+      tokens.push(w);
+      continue;
+    }
+    if (w.length < 3 || SPIKE_STOPWORDS.has(w)) continue;
+    tokens.push(normalizeSimpleToken(w));
+  }
+  return tokens;
+}
+
+function splitCandidateSentences(text: string): string[] {
+  if (!text) return [];
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const parts = cleaned.split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/);
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const s = parts[i].trim();
+    if (s.length >= 28 && s.length <= 320) {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+interface SentenceNode {
+  text: string;
+  source: string;
+  tokens: Set<string>;
+  index: number;
+  isLead: boolean;
+}
+
+/**
+ * Algorithm 2: Graph-Based Multi-Wire TextRank Extractive Synthesizer.
+ * Synthesizes up to 3 high-information, non-redundant sentences across the
+ * primary dispatch and all corroborating clustered wires using personalized
+ * TextRank (d = 0.85, 10 iterations) and MMR (lambda = 0.72).
+ */
+export function synthesizeClusterTextRankBrief(
+  primaryItem: NewsItem,
+  corroboratingItems: NewsItem[] = [],
+  options?: {
+    extractedParagraphs?: string[];
+    watchlistKeywords?: string[];
+  }
+): TextRankSynthesisResult {
+  const MAX_SENTENCES = 36;
+  const DAMPING = 0.85;
+  const ITERATIONS = 10;
+  const MMR_LAMBDA = 0.72;
+  const MAX_OVERLAP_REJECT = 0.58;
+
+  const uniqueSources = new Set<string>();
+  const wireBuckets: { source: string; sentences: string[] }[] = [];
+
+  // Primary item text (prefer extracted paragraphs when available)
+  const primaryParts: string[] = [];
+  if (options?.extractedParagraphs && options.extractedParagraphs.length >= 2) {
+    for (let i = 0; i < Math.min(12, options.extractedParagraphs.length); i++) {
+      primaryParts.push(...splitCandidateSentences(options.extractedParagraphs[i]));
+    }
+  } else {
+    primaryParts.push(...splitCandidateSentences(primaryItem.fullContent || ''));
+    if (primaryParts.length < 2) {
+      primaryParts.push(...splitCandidateSentences(primaryItem.summary || ''));
+    }
+  }
+  if (primaryParts.length === 0 && primaryItem.title.length >= 28) {
+    primaryParts.push(primaryItem.title);
+  }
+  wireBuckets.push({ source: primaryItem.source, sentences: primaryParts });
+  uniqueSources.add(getPublisherMeta(primaryItem.source).canonicalKey);
+
+  // Corroborating cluster items
+  for (let i = 0; i < corroboratingItems.length; i++) {
+    const corr = corroboratingItems[i];
+    if (!corr || corr.id === primaryItem.id) continue;
+    const sents = [
+      ...splitCandidateSentences(corr.fullContent || ''),
+      ...splitCandidateSentences(corr.summary || ''),
+    ];
+    if (sents.length === 0 && corr.title && corr.title.length >= 28 && corr.title.length <= 320) {
+      sents.push(corr.title);
+    }
+    if (sents.length > 0) {
+      wireBuckets.push({ source: corr.source, sentences: sents });
+      uniqueSources.add(getPublisherMeta(corr.source).canonicalKey);
+    }
+  }
+
+  // Round-robin pick up to 36 sentences across wires so no single article monopolizes the graph
+  const candidates: SentenceNode[] = [];
+  const seenNormalized = new Set<string>();
+  let round = 0;
+  let addedInRound = true;
+  while (candidates.length < MAX_SENTENCES && addedInRound) {
+    addedInRound = false;
+    for (let w = 0; w < wireBuckets.length; w++) {
+      if (candidates.length >= MAX_SENTENCES) break;
+      const bucket = wireBuckets[w];
+      if (round >= bucket.sentences.length) continue;
+      addedInRound = true;
+      const raw = bucket.sentences[round].replace(/\s+/g, ' ').trim();
+      const normKey = raw.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90);
+      if (!normKey || seenNormalized.has(normKey)) continue;
+      seenNormalized.add(normKey);
+
+      const tokArr = tokenizeQuantText(raw);
+      if (tokArr.length < 3) continue;
+      candidates.push({
+        text: raw,
+        source: bucket.source,
+        tokens: new Set(tokArr),
+        index: round,
+        isLead: round === 0,
+      });
+    }
+    round++;
+  }
+
+  const n = candidates.length;
+  if (n === 0) {
+    const fallback = primaryItem.summary || primaryItem.title;
+    return {
+      leadSynthesis: fallback,
+      rankedPoints: fallback
+        ? [{ text: fallback, source: primaryItem.source, centralityScore: 1 }]
+        : [],
+      wiresSynthesizedCount: uniqueSources.size || 1,
+    };
+  }
+
+  if (n === 1) {
+    return {
+      leadSynthesis: candidates[0].text,
+      rankedPoints: [
+        { text: candidates[0].text, source: candidates[0].source, centralityScore: 1 },
+      ],
+      wiresSynthesizedCount: uniqueSources.size || 1,
+    };
+  }
+
+  // Build weighted similarity matrix W[i*n + j] & outSum
+  const weights = new Float64Array(n * n);
+  const outSum = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const tokI = candidates[i].tokens;
+    const logI = Math.log(tokI.size + 1);
+    for (let j = i + 1; j < n; j++) {
+      const tokJ = candidates[j].tokens;
+      let shared = 0;
+      for (const t of tokI) {
+        if (tokJ.has(t)) shared++;
+      }
+      if (shared === 0) continue;
+      const denom = logI + Math.log(tokJ.size + 1);
+      const sim = denom > 0 ? shared / denom : 0;
+      if (sim > 0) {
+        weights[i * n + j] = sim;
+        weights[j * n + i] = sim;
+        outSum[i] += sim;
+        outSum[j] += sim;
+      }
+    }
+  }
+
+  // Quantitative information-density prior P[i]
+  const watchlistLower = (options?.watchlistKeywords || [])
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  const priors = new Float64Array(n);
+  let priorSum = 0;
+
+  for (let i = 0; i < n; i++) {
+    const node = candidates[i];
+    const lowerText = node.text.toLowerCase();
+    let p = 0.2;
+    if (QUANT_FIGURE_REGEX.test(node.text)) p += 0.35;
+    if (node.isLead) p += 0.25;
+    if (SIGNAL_TRIGGER_REGEX.test(lowerText)) {
+      p += 0.2;
+    } else if (watchlistLower.some((kw) => lowerText.includes(kw))) {
+      p += 0.2;
+    }
+    priors[i] = p;
+    priorSum += p;
+  }
+
+  for (let i = 0; i < n; i++) {
+    priors[i] = priorSum > 0 ? priors[i] / priorSum : 1 / n;
+  }
+
+  // 10-iteration personalized TextRank
+  let scores = new Float64Array(priors);
+  let nextScores = new Float64Array(n);
+
+  for (let iter = 0; iter < ITERATIONS; iter++) {
+    nextScores.fill(0);
+    let danglingMass = 0;
+    for (let j = 0; j < n; j++) {
+      if (outSum[j] === 0) {
+        danglingMass += scores[j];
+      } else {
+        const contrib = (DAMPING * scores[j]) / outSum[j];
+        const rowOffset = j * n;
+        for (let i = 0; i < n; i++) {
+          const wji = weights[rowOffset + i];
+          if (wji > 0) {
+            nextScores[i] += contrib * wji;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      nextScores[i] += (1 - DAMPING + DAMPING * danglingMass) * priors[i];
+    }
+    const tmp = scores;
+    scores = nextScores;
+    nextScores = tmp;
+  }
+
+  let maxScore = 0;
+  for (let i = 0; i < n; i++) {
+    if (scores[i] > maxScore) maxScore = scores[i];
+  }
+  const normScores = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    normScores[i] = maxScore > 0 ? scores[i] / maxScore : 0;
+  }
+
+  const tokenOverlapRatio = (a: Set<string>, b: Set<string>): number => {
+    const minLen = Math.min(a.size, b.size);
+    if (minLen === 0) return 0;
+    let shared = 0;
+    for (const t of a) {
+      if (b.has(t)) shared++;
+    }
+    return shared / minLen;
+  };
+
+  // MMR greedy selection for top 3 diverse, high-centrality facts
+  const selectedIndices: number[] = [];
+  const used = new Uint8Array(n);
+
+  for (let pick = 0; pick < Math.min(3, n); pick++) {
+    let bestIdx = -1;
+    let bestMmr = -Infinity;
+
+    for (let i = 0; i < n; i++) {
+      if (used[i]) continue;
+      let maxSim = 0;
+      let tooRedundant = false;
+      for (let s = 0; s < selectedIndices.length; s++) {
+        const overlap = tokenOverlapRatio(candidates[i].tokens, candidates[selectedIndices[s]].tokens);
+        if (overlap > MAX_OVERLAP_REJECT) {
+          tooRedundant = true;
+          break;
+        }
+        if (overlap > maxSim) maxSim = overlap;
+      }
+      if (tooRedundant) continue;
+      const mmr = MMR_LAMBDA * normScores[i] - (1 - MMR_LAMBDA) * maxSim;
+      if (mmr > bestMmr) {
+        bestMmr = mmr;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx === -1) break;
+    used[bestIdx] = 1;
+    selectedIndices.push(bestIdx);
+  }
+
+  const rankedPoints: TextRankSynthesisPoint[] = selectedIndices.map((idx) => ({
+    text: candidates[idx].text,
+    source: candidates[idx].source,
+    centralityScore: Math.round(normScores[idx] * 100) / 100,
+  }));
+
+  return {
+    leadSynthesis: rankedPoints[0]?.text || primaryItem.summary || primaryItem.title,
+    rankedPoints,
+    wiresSynthesizedCount: uniqueSources.size || 1,
+  };
+}
+
+// --- Local Implicit Desk Affinity Vector ---
+const EMPTY_AFFINITY = (): UserAffinityProfile => ({
+  tokens: {},
+  categories: {},
+  publishers: {},
+  updatedAt: Date.now(),
+});
+
+let cachedAffinityProfile: UserAffinityProfile | null = null;
+
+export function loadAffinityProfile(): UserAffinityProfile {
+  if (cachedAffinityProfile) return cachedAffinityProfile;
+  if (typeof window === 'undefined') {
+    cachedAffinityProfile = EMPTY_AFFINITY();
+    return cachedAffinityProfile;
+  }
+  try {
+    const raw = localStorage.getItem(QUANT_AFFINITY_STORAGE_KEY);
+    if (!raw) {
+      cachedAffinityProfile = EMPTY_AFFINITY();
+      return cachedAffinityProfile;
+    }
+    const parsed = JSON.parse(raw) as Partial<UserAffinityProfile>;
+    cachedAffinityProfile = {
+      tokens: parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : {},
+      categories: parsed.categories && typeof parsed.categories === 'object' ? parsed.categories : {},
+      publishers: parsed.publishers && typeof parsed.publishers === 'object' ? parsed.publishers : {},
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+    return cachedAffinityProfile;
+  } catch {
+    cachedAffinityProfile = EMPTY_AFFINITY();
+    return cachedAffinityProfile;
+  }
+}
+
+function pruneMapWeights(record: Record<string, number>, maxEntries: number, decay: number): Record<string, number> {
+  const entries: [string, number][] = [];
+  for (const [k, v] of Object.entries(record)) {
+    const nextVal = v * decay;
+    if (nextVal >= 0.08) {
+      entries.push([k, nextVal]);
+    }
+  }
+  if (entries.length > maxEntries) {
+    entries.sort((a, b) => b[1] - a[1]);
+    entries.length = maxEntries;
+  }
+  const out: Record<string, number> = {};
+  for (let i = 0; i < entries.length; i++) {
+    out[entries[i][0]] = Math.round(entries[i][1] * 1000) / 1000;
+  }
+  return out;
+}
+
+export function recordUserStoryAffinity(
+  item: Pick<NewsItem, 'title' | 'category' | 'source' | 'tags'>,
+  weight = 1.0
+): void {
+  if (typeof window === 'undefined' || !item?.title) return;
+  const profile = loadAffinityProfile();
+  const nextTokens = pruneMapWeights(profile.tokens, MAX_AFFINITY_TOKENS, AFFINITY_DECAY_PER_EVENT);
+  const nextCategories = pruneMapWeights(profile.categories, 16, AFFINITY_DECAY_PER_EVENT);
+  const nextPublishers = pruneMapWeights(profile.publishers, 40, AFFINITY_DECAY_PER_EVENT);
+
+  const uniqueTitleTokens = new Set(tokenizeQuantText(item.title));
+  for (const tok of uniqueTitleTokens) {
+    nextTokens[tok] = Math.min(12, (nextTokens[tok] || 0) + weight);
+  }
+  if (item.category && item.category !== 'all') {
+    nextCategories[item.category] = Math.min(15, (nextCategories[item.category] || 0) + weight * 0.9);
+  }
+  if (item.source) {
+    const pubKey = getPublisherMeta(item.source).canonicalKey;
+    nextPublishers[pubKey] = Math.min(12, (nextPublishers[pubKey] || 0) + weight * 0.6);
+  }
+
+  const updated: UserAffinityProfile = {
+    tokens: pruneMapWeights(nextTokens, MAX_AFFINITY_TOKENS, 1),
+    categories: nextCategories,
+    publishers: nextPublishers,
+    updatedAt: Date.now(),
+  };
+  cachedAffinityProfile = updated;
+
+  try {
+    localStorage.setItem(QUANT_AFFINITY_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+// --- Algorithm 3: Okapi BM25 Corpus Index & Catch-Up Priority Ranker ---
+const BM25_K1 = 1.5;
+const BM25_B = 0.75;
+const PRIORITY_HALF_LIFE_MIN = 150;
+
+export function buildBm25CorpusIndex(corpusItems: NewsItem[]): Bm25CorpusIndex {
+  const dfMap = new Map<string, number>();
+  const docCount = corpusItems.length;
+  let totalLen = 0;
+
+  for (let i = 0; i < docCount; i++) {
+    const item = corpusItems[i];
+    const titleToks = tokenizeQuantText(item.title);
+    totalLen += titleToks.length;
+
+    const unique = new Set<string>(titleToks);
+    for (const tok of unique) {
+      dfMap.set(tok, (dfMap.get(tok) || 0) + 1);
+    }
+  }
+
+  const avgdl = docCount > 0 ? Math.max(1, totalLen / docCount) : 1;
+  const idfMap = new Map<string, number>();
+  for (const [tok, df] of dfMap.entries()) {
+    idfMap.set(tok, Math.log(1 + (docCount - df + 0.5) / (df + 0.5)));
+  }
+
+  return { docCount, avgdl, dfMap, idfMap };
+}
+
+export function scoreBm25Search(
+  item: Pick<NewsItem, 'title' | 'summary' | 'tags'>,
+  queryTokens: string[],
+  corpusIndex: Bm25CorpusIndex
+): number {
+  if (queryTokens.length === 0 || corpusIndex.docCount === 0) return 0;
+
+  const titleToks = tokenizeQuantText(item.title);
+  const bodyToks = tokenizeQuantText(`${item.summary || ''} ${(item.tags || []).join(' ')}`);
+
+  const tfMap = new Map<string, number>();
+  for (let i = 0; i < titleToks.length; i++) {
+    const t = titleToks[i];
+    tfMap.set(t, (tfMap.get(t) || 0) + 2.2);
+  }
+  for (let i = 0; i < bodyToks.length; i++) {
+    const t = bodyToks[i];
+    tfMap.set(t, (tfMap.get(t) || 0) + 1.0);
+  }
+
+  const dl = titleToks.length * 2.2 + bodyToks.length;
+  const norm = BM25_K1 * (1 - BM25_B + BM25_B * (dl / Math.max(1, corpusIndex.avgdl * 2.2)));
+
+  let score = 0;
+  for (let q = 0; q < queryTokens.length; q++) {
+    const term = queryTokens[q];
+    const tf = tfMap.get(term);
+    if (!tf) continue;
+    const idf = corpusIndex.idfMap.get(term) ?? Math.log(1 + (corpusIndex.docCount + 0.5) / 0.5);
+    score += idf * ((tf * (BM25_K1 + 1)) / (tf + norm));
+  }
+  return score;
+}
+
+const URGENCY_PRIORITY_SCORE: Record<NewsItem['urgency'], number> = {
+  flash: 4.5,
+  developing: 2.4,
+  bulletin: 1.2,
+  standard: 0.4,
+};
+
+function computeAffinityBoost(item: NewsItem, profile: UserAffinityProfile): number {
+  let boost = 0;
+  const pubKey = getPublisherMeta(item.source).canonicalKey;
+  const catW = profile.categories[item.category] || 0;
+  const pubW = profile.publishers[pubKey] || 0;
+
+  boost += Math.min(0.55, catW * 0.08);
+  boost += Math.min(0.45, pubW * 0.09);
+
+  if (Object.keys(profile.tokens).length > 0) {
+    const titleToks = tokenizeQuantText(item.title);
+    let tokSum = 0;
+    for (let i = 0; i < titleToks.length; i++) {
+      const w = profile.tokens[titleToks[i]];
+      if (w) tokSum += w;
+    }
+    boost += Math.min(1.0, tokSum * 0.12);
+  }
+
+  return Math.min(2.0, boost);
+}
+
+/**
+ * Ranks filtered river items using Okapi BM25 + Exponential Time-Decay (2.5h half-life)
+ * + Multi-Wire Corroboration + Signal Density + Local Desk Affinity.
+ */
+export function rankRiverByPriority(
+  items: NewsItem[],
+  corpusItems: NewsItem[] = items,
+  options?: {
+    searchQuery?: string;
+    nowMs?: number;
+    affinityProfile?: UserAffinityProfile;
+  }
+): QuantRankResult {
+  if (!items || items.length === 0) {
+    return { rankedItems: [], scoreMap: new Map() };
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const profile = options?.affinityProfile ?? loadAffinityProfile();
+  const corpusIndex = buildBm25CorpusIndex(corpusItems.length > 0 ? corpusItems : items);
+  const queryTokens = Array.from(new Set(tokenizeQuantText(options?.searchQuery || '')));
+  const hasQuery = queryTokens.length > 0;
+
+  const scored = new Array<{
+    item: NewsItem;
+    rawScore: number;
+    displayScore: number;
+    reason: string;
+    pubMs: number;
+  }>(items.length);
+  const scoreMap = new Map<string, { score: number; reason: string }>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const pubMs = new Date(item.publishedAt).getTime() || 0;
+    const ageMinutes = pubMs > 0 ? Math.max(0, (nowMs - pubMs) / 60000) : 720;
+    const decay = Math.exp(-Math.LN2 * (ageMinutes / PRIORITY_HALF_LIFE_MIN));
+
+    const wireCount = item.velocityWiresCount || 1 + (item.clusteredSources?.length || 0);
+    const corroborationScore = Math.log2(1 + wireCount) * 2.4 + (item.isSurge ? 4.0 : 0);
+    const urgencyScore = URGENCY_PRIORITY_SCORE[item.urgency] || 0.4;
+
+    const titleToks = tokenizeQuantText(item.title);
+    let idfSum = 0;
+    for (let t = 0; t < titleToks.length; t++) {
+      idfSum += corpusIndex.idfMap.get(titleToks[t]) ?? 0;
+    }
+    const avgIdfRarity = titleToks.length > 0 ? Math.min(2.2, (idfSum / titleToks.length) * 0.25) : 0;
+
+    const signalCount = item.signalTags?.length || 0;
+    const figureCount = Math.min(3, item.extractedFigures?.length || 0);
+    const infoDensityScore = signalCount * 1.1 + figureCount * 0.75 + avgIdfRarity;
+
+    const hasWatchlist = Boolean(item.matchedWatchlist && item.matchedWatchlist.length > 0);
+    const affinityBoost = computeAffinityBoost(item, profile);
+    const watchlistAndAffinityScore = (hasWatchlist ? 3.8 : 0) + affinityBoost;
+
+    const bm25Boost = hasQuery ? scoreBm25Search(item, queryTokens, corpusIndex) * 1.85 : 0;
+
+    const rawScore =
+      (1.0 +
+        corroborationScore +
+        urgencyScore +
+        infoDensityScore +
+        watchlistAndAffinityScore +
+        bm25Boost) *
+      (0.22 + 0.78 * decay);
+
+    const displayScore = Math.min(99, Math.max(1, Math.round(99 * (1 - Math.exp(-rawScore / 8.5)))));
+
+    const reasons: string[] = [];
+    if (bm25Boost >= 1.5) reasons.push('BM25');
+    if (item.isSurge) reasons.push(`${wireCount}W SURGE`);
+    else if (wireCount >= 2) reasons.push(`${wireCount}W`);
+    if (item.urgency === 'flash') reasons.push('FLASH');
+    if (hasWatchlist) reasons.push('WATCHLIST');
+    if (signalCount > 0) reasons.push(item.signalTags![0]);
+    if (reasons.length === 0 && affinityBoost >= 0.7) reasons.push('AFFINITY');
+
+    const reasonText =
+      reasons.length > 0
+        ? `${displayScore} QUANT · ${reasons.slice(0, 2).join(' + ')}`
+        : `${displayScore} QUANT`;
+
+    scoreMap.set(item.id, { score: displayScore, reason: reasonText });
+    scored[i] = { item, rawScore, displayScore, reason: reasonText, pubMs };
+  }
+
+  scored.sort((a, b) => {
+    if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
+    return b.pubMs - a.pubMs;
+  });
+
+  const rankedItems = scored.map((entry) => ({
+    ...entry.item,
+    quantScore: entry.displayScore,
+    quantReason: entry.reason,
+  }));
+
+  return { rankedItems, scoreMap };
+}

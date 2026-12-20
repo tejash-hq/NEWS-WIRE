@@ -19,6 +19,8 @@ import {
   Download,
   RefreshCw,
   ShieldCheck,
+  Activity,
+  ChevronDown,
 } from 'lucide-react';
 
 interface TopicFiltersProps {
@@ -35,6 +37,9 @@ interface TopicFiltersProps {
   onApplyWorkspace?: (workspace: DeskWorkspace) => void;
   onSaveWorkspace?: (name: string) => void;
   onDeleteWorkspace?: (id: string) => void;
+  spikeCount?: number;
+  isSpikeBarVisible?: boolean;
+  onToggleSpikeBar?: () => void;
 }
 
 const CATEGORIES: {
@@ -144,9 +149,13 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
   onApplyWorkspace,
   onSaveWorkspace,
   onDeleteWorkspace,
+  spikeCount = 0,
+  isSpikeBarVisible = true,
+  onToggleSpikeBar,
 }) => {
   const tickerMeta = getTickerMeta(filters.tickerSymbol);
   const clusterMode = filters.clusterMode || 'clustered';
+  const sortMode = filters.sortMode || 'chrono';
 
   const isFiltered =
     filters.category !== 'all' ||
@@ -156,8 +165,10 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
     filters.timeRange !== 'all_day' ||
     filters.searchQuery !== '' ||
     clusterMode !== 'clustered' ||
+    sortMode !== 'chrono' ||
     Boolean(filters.watchlistOnly) ||
-    Boolean(filters.tickerSymbol);
+    Boolean(filters.tickerSymbol) ||
+    Boolean(filters.spikeTerm);
 
   const subFilters =
     filters.category === 'india_markets'
@@ -187,6 +198,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
       watchlistOnly: false,
       tickerSymbol: null,
       clusterMode: 'clustered',
+      sortMode: 'chrono',
+      spikeTerm: null,
       floodGuard: prev.floodGuard,
     }));
   };
@@ -334,6 +347,76 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
               <span>FLOOD GUARD</span>
             </button>
 
+            {/* Optional 1-Click CHRONO vs QUANT RANK Sort Toggle (Default: CHRONO) */}
+            <div
+              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0"
+              role="group"
+              aria-label="River sort mode"
+              title="Switch between strict newest-first chronological river and Okapi BM25 + time-decay priority ranking"
+            >
+              <button
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, sortMode: 'chrono' }))}
+                className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                  sortMode === 'chrono'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                CHRONO
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, sortMode: 'priority' }))}
+                className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
+                  sortMode === 'priority'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                QUANT RANK
+              </button>
+            </div>
+
+            {onToggleSpikeBar && spikeCount > 0 && (
+              <button
+                type="button"
+                onClick={onToggleSpikeBar}
+                aria-pressed={isSpikeBarVisible}
+                className={`font-display relative inline-flex items-center gap-1 h-[26px] px-2.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer shrink-0 ${
+                  isSpikeBarVisible
+                    ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+                }`}
+                title={
+                  isSpikeBarVisible
+                    ? 'Hide Spiking Now anomaly bar'
+                    : 'Show Spiking Now anomaly bar'
+                }
+              >
+                <Activity className="w-3 h-3 shrink-0" />
+                <span className="tabular-nums">SPIKES ({spikeCount})</span>
+                {!isSpikeBarVisible && filters.spikeTerm && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-pulse ml-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
+
+            {filters.spikeTerm && (
+              <button
+                type="button"
+                onClick={() => setFilters((prev) => ({ ...prev, spikeTerm: null }))}
+                className="font-body inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)] transition-colors cursor-pointer whitespace-nowrap"
+                title={`Clear spike filter (${filters.spikeTerm})`}
+              >
+                <span>Spike: {filters.spikeTerm}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+
             {filters.source !== 'all' && (
               <div className="inline-flex items-center gap-1.5 flex-wrap max-w-full">
                 <button
@@ -395,25 +478,24 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-1.5">
-              <span className="font-display text-[10px] font-extrabold text-[var(--text-muted)] uppercase tracking-wider hidden sm:inline">
-                URGENCY
-              </span>
+            <div className="relative flex items-center shrink-0">
               <select
                 value={filters.urgency}
                 onChange={(e) => setFilters((prev) => ({ ...prev, urgency: e.target.value }))}
-                className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] rounded-lg px-2.5 py-1.5 font-body text-xs font-semibold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+                aria-label="Urgency filter"
+                className="appearance-none h-[26px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] rounded-lg pl-2.5 pr-6 font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] cursor-pointer transition-colors"
               >
                 {URGENCY_OPTIONS.map((opt) => (
                   <option
                     key={opt.id}
                     value={opt.id}
-                    className="bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                    className="bg-[var(--bg-surface)] text-[var(--text-primary)] font-body font-semibold normal-case text-xs"
                   >
                     {opt.label}
                   </option>
                 ))}
               </select>
+              <ChevronDown className="w-3 h-3 text-[var(--text-muted)] pointer-events-none absolute right-2" />
             </div>
 
             {isFiltered && (

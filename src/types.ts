@@ -73,6 +73,9 @@ export interface NewsItem {
   velocityWiresCount?: number;
   signalTags?: SignalTag[];
   extractedFigures?: string[];
+  quantScore?: number;
+  quantReason?: string;
+  _searchText?: string;
 }
 
 export interface SourceHealthEntry {
@@ -129,6 +132,8 @@ export interface RiverFilterState {
   tickerSymbol?: string | null;
   clusterMode?: 'clustered' | 'raw';
   floodGuard?: boolean;
+  sortMode?: 'chrono' | 'priority';
+  spikeTerm?: string | null;
 }
 
 export interface DeskWorkspace {
@@ -179,6 +184,11 @@ export interface DeterministicDispatchBrief {
   };
   extractedBullets: string[];
   relatedDispatches: NewsItem[];
+  textRankSynthesis?: {
+    leadSynthesis: string;
+    rankedPoints: { text: string; source: string; centralityScore: number }[];
+    wiresSynthesizedCount: number;
+  };
 }
 
 export interface WireDigestCategoryGroup {
