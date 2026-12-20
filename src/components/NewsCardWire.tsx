@@ -14,6 +14,7 @@ interface NewsCardWireProps {
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
+  isFreshArrival?: boolean;
 }
 
 function formatCategoryShort(cat: string): string {
@@ -33,6 +34,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
     onToggleBookmark,
     onFilterSource,
     activeSourceFilter = 'all',
+    isFreshArrival = false,
   }) => {
     const istTime = formatISTTime(item.publishedAt, item.timestamp);
     const pubMeta = getPublisherMeta(item.source);
@@ -65,7 +67,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             : isFocused
             ? 'bg-[var(--bg-hover)]'
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
-        } ${leftSpineClass}`}
+        } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Left Terminal Columns: Timestamp + FLASH + Category */}
         <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">

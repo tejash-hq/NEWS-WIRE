@@ -399,6 +399,7 @@
 .theme-wiping,
 .theme-wiping * {
   transition: none !important;
+  animation: none !important;
 }
 
 /* 120 FPS rendering containment helpers (zero backdrop-filter on scrolling rows) */
@@ -410,6 +411,103 @@
 
 .wire-card-opt {
   contain: layout style paint;
+}
+
+/* 120 FPS GPU-Composited Broadcast Micro-Animations (transform & opacity ONLY) */
+@keyframes wireSyncLaserSweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(250%, 0, 0);
+  }
+}
+
+.wire-sync-laser {
+  width: 40%;
+  background-color: var(--accent-primary);
+  transform: translate3d(-100%, 0, 0);
+  will-change: transform;
+  animation: wireSyncLaserSweep 900ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes wireTickerFlashPulse {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.wire-ticker-flash-up {
+  background-color: var(--accent-positive-soft);
+  will-change: opacity;
+  animation: wireTickerFlashPulse 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wire-ticker-flash-down {
+  background-color: var(--accent-urgent-soft);
+  will-change: opacity;
+  animation: wireTickerFlashPulse 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes wireFreshArrivalEnter {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(0, -4px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wireFreshArrivalSpineGlow {
+  0% {
+    opacity: 0.95;
+  }
+  60% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.wire-fresh-arrival {
+  position: relative;
+  will-change: transform, opacity;
+  animation: wireFreshArrivalEnter 550ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wire-fresh-arrival::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  border-radius: 3px;
+  background-color: var(--accent-primary);
+  pointer-events: none;
+  will-change: opacity;
+  animation: wireFreshArrivalSpineGlow 1400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wire-sync-laser,
+  .wire-ticker-flash-up,
+  .wire-ticker-flash-down,
+  .wire-fresh-arrival,
+  .wire-fresh-arrival::after {
+    animation: none !important;
+    transform: none !important;
+  }
+  .wire-fresh-arrival::after {
+    opacity: 0 !important;
+  }
 }
 
 /* Standalone PWA Safe-Area & Overscroll Helpers */

@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { NewsItem } from '../types';
 import { X, BookmarkCheck, Trash2, ExternalLink } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
@@ -20,15 +21,23 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   onRemoveBookmark,
 }) => {
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 overflow-y-auto overscroll-y-contain"
       role="dialog"
       aria-modal="true"
       aria-label="Saved Dispatches"
     >
-      <div
+      <motion.div
+        initial={{ opacity: 0, scale: 0.98 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.98 }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         className="relative w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[90dvh] theme-surface"
-        style={{ boxShadow: 'var(--shadow-elevated)' }}
+        style={{ boxShadow: 'var(--shadow-elevated)', willChange: 'transform, opacity' }}
       >
         <div className="h-[2px] w-full bg-[var(--accent-primary)]" />
 
@@ -119,7 +128,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
             })
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

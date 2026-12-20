@@ -20,6 +20,8 @@ import {
   isEnglishOnlyItem,
   isValidEditorialNewsItem,
   getPublisherMeta,
+  extractSignalTags,
+  extractMacroFigures,
 } from '../src/lib/storyIntelligence.js';
 import { classifyStoryCategory } from '../src/lib/categoryClassifier.js';
 import {
@@ -323,10 +325,44 @@ export function removeSseClient(res: express.Response): void {
   sseClients.delete(res);
 }
 
-function broadcastNewDispatches(newItems: NewsItem[]): void {
-  if (IS_VERCEL || newItems.length === 0 || sseClients.size === 0) return;
+export type WireNewsItem = Omit<NewsItem, 'fullContent'> & { fullContent?: string };
+
+/**
+ * Zero-data-loss wire deduplication: omits fullContent over HTTP/SSE when it is
+ * identical to summary; client mergeRiverDispatches restores it immediately.
+ */
+export function compactItemsForWire(items: NewsItem[]): WireNewsItem[] {
+  return items.map((item) => {
+    if (item.fullContent === item.summary) {
+      const { fullContent: _fc, ...rest } = item;
+      return rest;
+    }
+    return item;
+  });
+}
+
+const SSE_BATCH_COALESCE_MS = 150;
+let pendingSseItems: NewsItem[] = [];
+let sseFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushSseBroadcastBatch(): void {
+  sseFlushTimer = null;
+  if (IS_VERCEL || pendingSseItems.length === 0 || sseClients.size === 0) {
+    pendingSseItems = [];
+    return;
+  }
+
+  const dedupedById = new Map<string, NewsItem>();
+  for (const item of pendingSseItems) {
+    if (item?.id) dedupedById.set(item.id, item);
+  }
+  pendingSseItems = [];
+
+  const batch = Array.from(dedupedById.values());
+  if (batch.length === 0) return;
+
   const payload = JSON.stringify({
-    items: newItems,
+    items: compactItemsForWire(batch),
     sourceHealth: Array.from(sourceHealthMap.values()),
     lastSyncTime,
   });
@@ -338,6 +374,14 @@ function broadcastNewDispatches(newItems: NewsItem[]): void {
     } catch {
       sseClients.delete(client);
     }
+  }
+}
+
+function broadcastNewDispatches(newItems: NewsItem[]): void {
+  if (IS_VERCEL || newItems.length === 0 || sseClients.size === 0) return;
+  pendingSseItems.push(...newItems);
+  if (!sseFlushTimer) {
+    sseFlushTimer = setTimeout(flushSseBroadcastBatch, SSE_BATCH_COALESCE_MS);
   }
 }
 
@@ -904,13 +948,14 @@ export function parseRssItemsToNews(
     const resolvedSubCategory = classified.subCategory;
     const strictUrgency = classifyStrictUrgency(cleanTitle, summaryText, realCategory);
 
+    const resolvedSummary = summaryText || cleanTitle;
     const builtItem: NewsItem = {
       id: itemId,
       timestamp,
       publishedAt: validPubDate.toISOString(),
       title: cleanTitle,
-      summary: summaryText || cleanTitle,
-      fullContent: fullContentText || summaryText || cleanTitle,
+      summary: resolvedSummary,
+      fullContent: fullContentText || resolvedSummary,
       category: realCategory,
       subCategory: resolvedSubCategory,
       source: sourceName,
@@ -937,6 +982,8 @@ export function parseRssItemsToNews(
           : 'Global',
       isNew: true,
       isGoogleNews: isGoogleAggregated,
+      signalTags: extractSignalTags(cleanTitle, resolvedSummary),
+      extractedFigures: extractMacroFigures(cleanTitle, resolvedSummary),
     };
 
     if (isUndated) {
@@ -1523,7 +1570,7 @@ export async function healStaleAndErrorFeeds() {
     healedCount,
     fetchedCount: recoveredItems.length,
     addedCount: uniqueNew.length,
-    items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+    items: compactItemsForWire(riverItems.filter((item) => isEnglishOnlyItem(item))),
     sourceHealth: Array.from(sourceHealthMap.values()),
     lastSyncTime,
   };
@@ -1571,7 +1618,7 @@ export async function getRiverPayload(sinceMs?: number) {
     serverMode: IS_VERCEL ? ('serverless' as const) : ('persistent' as const),
     lastSyncTime,
     sourceHealth: Array.from(sourceHealthMap.values()),
-    items: filteredItems,
+    items: compactItemsForWire(filteredItems),
   };
 }
 
@@ -1617,7 +1664,7 @@ export async function handleGoogleNewsSearch(query: string, category?: string) {
       query: q,
       fetchedCount: parsedItems.length,
       addedCount: uniqueNew.length,
-      items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+      items: compactItemsForWire(riverItems.filter((item) => isEnglishOnlyItem(item))),
       lastSyncTime,
     },
   };
@@ -1828,7 +1875,7 @@ export async function handlePublisherDeepPull(sourceNameRaw: unknown, domainRaw?
       fetchedCount: fetchedItems.length,
       addedCount: uniqueNew.length,
       totalForSource: sourceMatchedItems.length,
-      items: sourceMatchedItems,
+      items: compactItemsForWire(sourceMatchedItems),
       sourceHealth: Array.from(sourceHealthMap.values()),
       lastSyncTime,
     },
@@ -1927,7 +1974,7 @@ export async function validateSingleCustomFeed(rawFeed: unknown) {
         itemCount: parsedItems.length,
         sampleTitle: parsedItems[0]?.title || null,
         resolvedSourceName: parsedItems[0]?.source || verifiedDef.name,
-        items: parsedItems,
+        items: compactItemsForWire(parsedItems),
         sourceHealth: Array.from(sourceHealthMap.values()),
         lastSyncTime,
       },
@@ -2007,7 +2054,7 @@ export async function syncCustomFeeds(rawFeeds: unknown, forceRefresh = false) {
       success: true,
       fetchedCount: fetchedItems.length,
       addedCount: uniqueNew.length,
-      items: riverItems.filter((item) => isEnglishOnlyItem(item)),
+      items: compactItemsForWire(riverItems.filter((item) => isEnglishOnlyItem(item))),
       sourceHealth: Array.from(sourceHealthMap.values()),
       lastSyncTime,
     },

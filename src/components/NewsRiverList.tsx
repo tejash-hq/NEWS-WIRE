@@ -36,6 +36,7 @@ interface NewsRiverListProps {
   activeTickerSymbol?: string | null;
   activeClusterMode?: 'clustered' | 'raw';
   wallItems?: NewsItem[];
+  freshArrivalIds?: Set<string>;
 }
 
 export const NewsRiverList: React.FC<NewsRiverListProps> = ({
@@ -61,6 +62,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   activeTickerSymbol = null,
   activeClusterMode = 'clustered',
   wallItems,
+  freshArrivalIds,
 }) => {
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -293,6 +295,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                       onFilterSource={onFilterSource}
                       activeSourceFilter={activeSourceFilter}
                       isPlayingAudio={playingAudioId === item.id}
+                      isFreshArrival={freshArrivalIds?.has(item.id)}
                     />
                   </div>
                 ))}
@@ -323,6 +326,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                         onFilterSource={onFilterSource}
                         activeSourceFilter={activeSourceFilter}
                         isPlayingAudio={playingAudioId === item.id}
+                        isFreshArrival={freshArrivalIds?.has(item.id)}
                       />
                     </div>
                   );
@@ -353,6 +357,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                     onFilterSource={onFilterSource}
                     activeSourceFilter={activeSourceFilter}
                     isPlayingAudio={playingAudioId === item.id}
+                    isFreshArrival={freshArrivalIds?.has(item.id)}
                   />
                 </div>
               ))}
@@ -382,6 +387,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   onToggleBookmark={onToggleBookmark}
                   onFilterSource={onFilterSource}
                   activeSourceFilter={activeSourceFilter}
+                  isFreshArrival={freshArrivalIds?.has(item.id)}
                 />
               </div>
             </React.Fragment>
@@ -408,6 +414,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   onFilterSource={onFilterSource}
                   activeSourceFilter={activeSourceFilter}
                   isPlayingAudio={playingAudioId === item.id}
+                  isFreshArrival={freshArrivalIds?.has(item.id)}
                 />
               </div>
             </React.Fragment>

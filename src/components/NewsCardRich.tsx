@@ -26,6 +26,7 @@ interface NewsCardRichProps {
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
   isPlayingAudio: boolean;
+  isFreshArrival?: boolean;
 }
 
 function formatCategoryBadge(cat: string): string {
@@ -47,6 +48,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
     onFilterSource,
     activeSourceFilter = 'all',
     isPlayingAudio,
+    isFreshArrival = false,
   }) => {
     const istTime = formatISTTime(item.publishedAt, item.timestamp);
     const imageUrl = getContextualImageUrl(item);
@@ -83,7 +85,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             : isFocused
             ? 'bg-[var(--bg-hover)] border-[var(--border-strong)]'
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
-        } ${leftSpineClass}`}
+        } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Top Media Banner */}
         {imageUrl && (

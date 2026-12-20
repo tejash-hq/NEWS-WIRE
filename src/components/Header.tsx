@@ -409,8 +409,19 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
+  const isWireNetworkActive = Boolean(
+    isSyncingGoogleNews || isPullingGoogleNews || isHealingStale || deepPullingSource
+  );
+
   return (
-    <header className="wire-glass-bar border-b text-[var(--text-primary)] theme-surface">
+    <header className="relative wire-glass-bar border-b text-[var(--text-primary)] theme-surface">
+      {/* 2px GPU-composited Broadcast Sync Laser (zero layout shift) */}
+      <div
+        className="absolute top-0 inset-x-0 h-[2px] overflow-hidden pointer-events-none z-50"
+        aria-hidden="true"
+      >
+        {isWireNetworkActive && <div className="h-full wire-sync-laser" />}
+      </div>
       {/* Tier 1: Utility & Broadcast Desk Rail */}
       <div className="px-2.5 sm:px-4 py-1 sm:py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 theme-surface">
         {/* Left Desk Controls */}

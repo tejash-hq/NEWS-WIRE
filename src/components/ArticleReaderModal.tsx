@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { motion } from 'motion/react';
 import { NewsItem, ExtractedArticlePayload } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText, cleanFullContent } from '../lib/stringUtils';
@@ -365,7 +366,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   return (
     <>
       {/* Mobile backdrop only; desktop keeps left live river fully interactive */}
-      <div
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
         onClick={() => {
           speechController.stop('reader');
           onClose();
@@ -375,11 +380,15 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       />
 
       {/* Right-Side Slide-Over Split Reader Drawer (40% width on desktop) */}
-      <aside
+      <motion.aside
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
+        initial={{ x: '100%' }}
+        animate={{ x: 0 }}
+        exit={{ x: '100%' }}
+        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
         className="fixed inset-y-0 right-0 z-50 h-[100dvh] w-full sm:w-[88%] md:w-[70%] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] border-l border-[var(--border-strong)] flex flex-col pwa-safe-drawer theme-surface"
-        style={{ boxShadow: 'var(--shadow-elevated)' }}
+        style={{ boxShadow: 'var(--shadow-elevated)', willChange: 'transform' }}
       >
         {/* Top Drawer Bar */}
         <div className="bg-[var(--bg-elevated)] px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
@@ -1011,7 +1020,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
             </div>
           )}
         </div>
-      </aside>
+      </motion.aside>
     </>
   );
 };

@@ -1,7 +1,53 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Flame, Activity, Bell, Server } from 'lucide-react';
 import { NewsItem, SourceHealthEntry } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
+
+function useAnimatedNumber(targetValue: number, durationMs = 260): number {
+  const [displayValue, setDisplayValue] = useState<number>(targetValue);
+  const currentRef = useRef<number>(targetValue);
+
+  useEffect(() => {
+    const startValue = currentRef.current;
+    if (startValue === targetValue) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion || typeof requestAnimationFrame === 'undefined') {
+      currentRef.current = targetValue;
+      setDisplayValue(targetValue);
+      return;
+    }
+
+    let rafId = 0;
+    const startTime = performance.now();
+    const delta = targetValue - startValue;
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextValue = Math.round(startValue + delta * eased);
+      currentRef.current = nextValue;
+      setDisplayValue(nextValue);
+
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        currentRef.current = targetValue;
+        setDisplayValue(targetValue);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [targetValue, durationMs]);
+
+  return displayValue;
+}
 
 interface RiverStatsBannerProps {
   items: NewsItem[];
@@ -30,6 +76,9 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
 }) => {
   const totalCount = items.length;
   const flashCount = items.filter((i) => i.urgency === 'flash').length;
+  const animatedTotalCount = useAnimatedNumber(totalCount, 260);
+  const animatedFlashCount = useAnimatedNumber(flashCount, 260);
+  const animatedWatchlistCount = useAnimatedNumber(watchlistMatchCount, 260);
   const latestItem = items[0];
 
   const activeFeeds = sourceHealth.filter(
@@ -59,7 +108,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="font-display text-lg sm:text-2xl font-extrabold tabular-nums text-[var(--text-primary)] leading-none">
-                {totalCount}
+                {animatedTotalCount}
               </span>
               {latestItem && (
                 <span className="font-body text-[11px] font-medium text-[var(--text-muted)] tabular-nums truncate hidden sm:inline">
@@ -89,7 +138,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
             </div>
             <div className="mt-1 flex items-baseline gap-1.5 sm:gap-2 min-w-0">
               <span className="font-display text-lg sm:text-2xl font-extrabold tabular-nums text-[var(--text-primary)] leading-none">
-                {flashCount}
+                {animatedFlashCount}
               </span>
               <span className="font-body text-[10px] sm:text-[11px] font-semibold text-[var(--accent-urgent)] truncate">
                 {isFlashActive ? 'Filtered' : 'High-Impact'}
@@ -117,7 +166,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
             </div>
             <div className="mt-1 flex items-baseline gap-1.5 sm:gap-2 min-w-0">
               <span className="font-display text-lg sm:text-2xl font-extrabold tabular-nums text-[var(--text-primary)] leading-none">
-                {watchlistMatchCount}
+                {animatedWatchlistCount}
               </span>
               <span className="font-body text-[10px] sm:text-[11px] font-medium text-[var(--text-muted)] tabular-nums truncate">
                 {isWatchlistOnly ? 'Filtered' : `${watchlistKeywordCount} tracked`}

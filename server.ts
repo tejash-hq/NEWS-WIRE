@@ -3,6 +3,7 @@ dotenv.config({ path: ['.env.local', '.env'] });
 
 import express from 'express';
 import path from 'path';
+import zlib from 'node:zlib';
 import {
   IS_VERCEL,
   addSseClient,
@@ -27,6 +28,93 @@ export const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '512kb' }));
+
+// Native zero-dependency Brotli / Gzip JSON compression for /api/* payloads (>= 1 KB)
+const MIN_COMPRESS_BYTES = 1024;
+app.use('/api', (req, res, next) => {
+  if (req.path === '/news/stream' || req.originalUrl.startsWith('/api/news/stream')) {
+    next();
+    return;
+  }
+
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const contentType = String(res.getHeader('Content-Type') || '');
+    if (
+      res.headersSent ||
+      res.statusCode === 204 ||
+      res.statusCode === 304 ||
+      req.method === 'HEAD' ||
+      contentType.includes('text/event-stream')
+    ) {
+      return originalJson(body);
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const supportsBr = /\bbr\b/i.test(acceptEncoding);
+    const supportsGzip = /\bgzip\b/i.test(acceptEncoding);
+
+    if (!supportsBr && !supportsGzip) {
+      return originalJson(body);
+    }
+
+    let jsonBuffer: Buffer;
+    try {
+      jsonBuffer = Buffer.from(JSON.stringify(body), 'utf8');
+    } catch {
+      return originalJson(body);
+    }
+
+    res.append('Vary', 'Accept-Encoding');
+
+    if (jsonBuffer.byteLength < MIN_COMPRESS_BYTES) {
+      return originalJson(body);
+    }
+
+    const sendUncompressed = () => {
+      if (res.headersSent) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Length', String(jsonBuffer.byteLength));
+      res.end(jsonBuffer);
+    };
+
+    if (supportsBr) {
+      zlib.brotliCompress(
+        jsonBuffer,
+        {
+          params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+          },
+        },
+        (err, compressed) => {
+          if (err || !compressed || res.headersSent) {
+            sendUncompressed();
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'br');
+          res.setHeader('Content-Length', String(compressed.byteLength));
+          res.end(compressed);
+        }
+      );
+      return res;
+    }
+
+    zlib.gzip(jsonBuffer, { level: 4 }, (err, compressed) => {
+      if (err || !compressed || res.headersSent) {
+        sendUncompressed();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(compressed.byteLength));
+      res.end(compressed);
+    });
+    return res;
+  }) as express.Response['json'];
+
+  next();
+});
 
 // --- API ROUTES (100% Zero-AI Pure Live Wire Endpoints) ---
 

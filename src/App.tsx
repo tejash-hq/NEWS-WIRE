@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   NewsItem,
   ViewDensity,
@@ -172,13 +173,14 @@ function getISTDateKey(date: Date): string {
 
 function mergeRiverDispatches(
   prev: NewsItem[],
-  incoming: NewsItem[]
+  incoming: Array<Omit<NewsItem, 'fullContent'> & { fullContent?: string }>
 ): {
   merged: NewsItem[];
   addedCount: number;
+  addedIds: string[];
 } {
   if (!incoming || incoming.length === 0) {
-    return { merged: prev, addedCount: 0 };
+    return { merged: prev, addedCount: 0, addedIds: [] };
   }
 
   const hasIncomingReal = incoming.some((it) => it && it.id && !isMockNewsItem(it.id));
@@ -189,13 +191,17 @@ function mergeRiverDispatches(
     byId.set(item.id, item);
   }
 
-  let addedCount = 0;
-  for (const item of incoming) {
-    if (!item || !item.id) continue;
-    if (!byId.has(item.id)) {
-      addedCount++;
+  const addedIds: string[] = [];
+  for (const rawItem of incoming) {
+    if (!rawItem || !rawItem.id) continue;
+    const restoredItem: NewsItem = {
+      ...rawItem,
+      fullContent: rawItem.fullContent || rawItem.summary || rawItem.title,
+    };
+    if (!byId.has(restoredItem.id)) {
+      addedIds.push(restoredItem.id);
     }
-    byId.set(item.id, item);
+    byId.set(restoredItem.id, restoredItem);
   }
 
   const merged = Array.from(byId.values())
@@ -206,7 +212,7 @@ function mergeRiverDispatches(
     })
     .slice(0, MAX_CLIENT_RIVER_ITEMS);
 
-  return { merged, addedCount };
+  return { merged, addedCount: addedIds.length, addedIds };
 }
 
 export default function App() {
@@ -424,8 +430,42 @@ export default function App() {
   const [deepPullingSource, setDeepPullingSource] = useState<string | null>(null);
   const [googleNewsNotice, setGoogleNewsNotice] = useState<string | null>(null);
   const [newWireAlertCount, setNewWireAlertCount] = useState<number>(0);
+  const [freshArrivalIds, setFreshArrivalIds] = useState<Set<string>>(() => new Set());
+  const freshArrivalTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const autoDeepPulledRef = useRef<Set<string>>(new Set());
   const rawRiverRef = useRef<NewsItem[]>([]);
+
+  const markFreshArrivals = useCallback((ids: string[]) => {
+    if (!ids || ids.length === 0) return;
+    const cappedIds = ids.slice(0, 60);
+    setFreshArrivalIds((prev) => {
+      const next = new Set(prev);
+      for (const id of cappedIds) next.add(id);
+      return next;
+    });
+    const timer = setTimeout(() => {
+      freshArrivalTimersRef.current.delete(timer);
+      setFreshArrivalIds((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of cappedIds) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, 2500);
+    freshArrivalTimersRef.current.add(timer);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of freshArrivalTimersRef.current) {
+        clearTimeout(timer);
+      }
+      freshArrivalTimersRef.current.clear();
+    };
+  }, []);
 
   // Custom Keyword Watchlist
   const [watchlistKeywords, setWatchlistKeywords] = useState<string[]>(() => {
@@ -707,12 +747,13 @@ export default function App() {
         }
 
         if (data.success && Array.isArray(data.items)) {
-          if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
-            setSourceHealth(data.sourceHealth);
-          }
-          if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
-
           if (data.items.length === 0) {
+            React.startTransition(() => {
+              if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
+                setSourceHealth(data.sourceHealth);
+              }
+              if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
+            });
             return {
               sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
               itemCount: 0,
@@ -722,19 +763,34 @@ export default function App() {
           if (!hasHydratedRiverRef.current && !useDelta) {
             data.items.forEach((it: NewsItem) => seenItemIdsRef.current.add(it.id));
             hasHydratedRiverRef.current = true;
-            setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+            React.startTransition(() => {
+              if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
+                setSourceHealth(data.sourceHealth);
+              }
+              if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
+              setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+            });
             return {
               sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
               itemCount: data.items.length,
             };
           }
 
-          setItems((prev) => {
-            const { merged, addedCount } = mergeRiverDispatches(prev, data.items);
-            if (respectScrollNotice && addedCount > 0 && window.scrollY >= 160) {
-              setNewWireAlertCount((c) => c + addedCount);
+          React.startTransition(() => {
+            if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
+              setSourceHealth(data.sourceHealth);
             }
-            return addedCount > 0 ? merged : prev;
+            if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
+            setItems((prev) => {
+              const { merged, addedCount, addedIds } = mergeRiverDispatches(prev, data.items);
+              if (addedCount > 0) {
+                markFreshArrivals(addedIds);
+                if (respectScrollNotice && window.scrollY >= 160) {
+                  setNewWireAlertCount((c) => c + addedCount);
+                }
+              }
+              return addedCount > 0 ? merged : prev;
+            });
           });
 
           return {
@@ -747,7 +803,7 @@ export default function App() {
         return null;
       }
     },
-    []
+    [markFreshArrivals]
   );
 
   // Sync custom wires with backend
@@ -989,22 +1045,29 @@ export default function App() {
     const handleNewDispatches = (event: MessageEvent) => {
       try {
         const payload = JSON.parse(event.data);
-        if (Array.isArray(payload.sourceHealth)) {
-          setSourceHealth(payload.sourceHealth);
-        }
-        if (payload.lastSyncTime) {
-          setLastSyncTime(payload.lastSyncTime);
-        }
-        if (Array.isArray(payload.items) && payload.items.length > 0) {
-          const incoming = payload.items as NewsItem[];
-          setItems((prev) => {
-            const { merged, addedCount } = mergeRiverDispatches(prev, incoming);
-            if (addedCount > 0 && window.scrollY >= 160) {
-              setNewWireAlertCount((c) => c + addedCount);
-            }
-            return addedCount > 0 ? merged : prev;
-          });
-        }
+        React.startTransition(() => {
+          if (Array.isArray(payload.sourceHealth)) {
+            setSourceHealth(payload.sourceHealth);
+          }
+          if (payload.lastSyncTime) {
+            setLastSyncTime(payload.lastSyncTime);
+          }
+          if (Array.isArray(payload.items) && payload.items.length > 0) {
+            const incoming = payload.items as Array<Omit<NewsItem, 'fullContent'> & { fullContent?: string }>;
+            setItems((prev) => {
+              const { merged, addedCount, addedIds } = mergeRiverDispatches(prev, incoming);
+              if (addedCount > 0) {
+                if (hasHydratedRiverRef.current) {
+                  markFreshArrivals(addedIds);
+                }
+                if (window.scrollY >= 160) {
+                  setNewWireAlertCount((c) => c + addedCount);
+                }
+              }
+              return addedCount > 0 ? merged : prev;
+            });
+          }
+        });
       } catch {
         // Ignore malformed SSE frames
       }
@@ -1034,7 +1097,7 @@ export default function App() {
       eventSource.close();
       setIsSseConnected(false);
     };
-  }, [isAutoStreaming, transportMode]);
+  }, [isAutoStreaming, transportMode, markFreshArrivals]);
 
   // 20-Second Lightweight Delta Poll when in serverless 'poll' mode or while SSE is disconnected
   useEffect(() => {
@@ -1748,6 +1811,7 @@ export default function App() {
             isPullingGoogleNews={isPullingGoogleNews}
             activeTickerSymbol={filters.tickerSymbol}
             activeClusterMode={filters.clusterMode}
+            freshArrivalIds={freshArrivalIds}
           />
         </main>
       </div>
@@ -1761,45 +1825,54 @@ export default function App() {
       />
 
       {/* Right-Side 40% Slide-Over Split Reader Drawer */}
-      {selectedStory && (
-        <ArticleReaderModal
-          item={selectedStory}
-          onClose={() => setSelectedStoryId(null)}
-          onToggleBookmark={(id) => handleToggleBookmark(id)}
-          allRiverItems={processedRiver}
-          onSelectRelatedStory={(story) => {
-            const idx = filteredItems.findIndex((i) => i.id === story.id);
-            if (idx >= 0) setFocusedIndex(idx);
-            setSelectedStoryId(story.id);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {selectedStory && (
+          <ArticleReaderModal
+            key="article-reader-drawer"
+            item={selectedStory}
+            onClose={() => setSelectedStoryId(null)}
+            onToggleBookmark={(id) => handleToggleBookmark(id)}
+            allRiverItems={processedRiver}
+            onSelectRelatedStory={(story) => {
+              const idx = filteredItems.findIndex((i) => i.id === story.id);
+              if (idx >= 0) setFocusedIndex(idx);
+              setSelectedStoryId(story.id);
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Instant Client-Side 1-Hour Wire Digest Modal */}
-      {isDigestOpen && (
-        <WireDigestModal
-          items={processedRiver}
-          activeCategory={filters.category}
-          onClose={() => setIsDigestOpen(false)}
-          onOpenStory={(story) => {
-            const idx = filteredItems.findIndex((i) => i.id === story.id);
-            if (idx >= 0) setFocusedIndex(idx);
-            setSelectedStoryId(story.id);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {isDigestOpen && (
+          <WireDigestModal
+            key="wire-digest-modal"
+            items={processedRiver}
+            activeCategory={filters.category}
+            onClose={() => setIsDigestOpen(false)}
+            onOpenStory={(story) => {
+              const idx = filteredItems.findIndex((i) => i.id === story.id);
+              if (idx >= 0) setFocusedIndex(idx);
+              setSelectedStoryId(story.id);
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Saved Bookmarks Modal */}
-      {isBookmarksOpen && (
-        <BookmarksModal
-          items={bookmarkedItems}
-          onClose={() => setIsBookmarksOpen(false)}
-          onOpenStory={(story) => {
-            setSelectedStoryId(story.id);
-          }}
-          onRemoveBookmark={(id) => handleToggleBookmark(id)}
-        />
-      )}
+      <AnimatePresence>
+        {isBookmarksOpen && (
+          <BookmarksModal
+            key="bookmarks-modal"
+            items={bookmarkedItems}
+            onClose={() => setIsBookmarksOpen(false)}
+            onOpenStory={(story) => {
+              setSelectedStoryId(story.id);
+            }}
+            onRemoveBookmark={(id) => handleToggleBookmark(id)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Broadcast Footer */}
       <footer

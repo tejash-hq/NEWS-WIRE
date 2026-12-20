@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { MarketTickerItem } from '../types';
 import { TICKER_DEFINITIONS } from '../lib/tickerIntelligence';
 import { RefreshCw, TrendingUp } from 'lucide-react';
@@ -24,6 +24,9 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
 }) => {
   const [tickers, setTickers] = useState<MarketTickerItem[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [tickFlashes, setTickFlashes] = useState<Record<string, { dir: 'up' | 'down'; seq: number }>>({});
+  const prevPricesRef = useRef<Map<string, number>>(new Map());
+  const flashSeqRef = useRef<number>(0);
 
   const fetchTickers = useCallback(async (showSpinner = false) => {
     if (showSpinner) setIsRefreshing(true);
@@ -32,7 +35,27 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && Array.isArray(data.quotes)) {
+        const nextFlashes: Record<string, { dir: 'up' | 'down'; seq: number }> = {};
+        let hasFlash = false;
+
+        for (const q of data.quotes as MarketTickerItem[]) {
+          if (typeof q.price !== 'number' || Number.isNaN(q.price)) continue;
+          const prevPrice = prevPricesRef.current.get(q.symbol);
+          if (prevPrice !== undefined && q.price !== prevPrice) {
+            flashSeqRef.current++;
+            nextFlashes[q.symbol] = {
+              dir: q.price > prevPrice ? 'up' : 'down',
+              seq: flashSeqRef.current,
+            };
+            hasFlash = true;
+          }
+          prevPricesRef.current.set(q.symbol, q.price);
+        }
+
         setTickers(data.quotes);
+        if (hasFlash) {
+          setTickFlashes((prev) => ({ ...prev, ...nextFlashes }));
+        }
       }
     } catch {
       // silent retry on next interval
@@ -40,6 +63,15 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
       if (showSpinner) setIsRefreshing(false);
     }
   }, []);
+
+  useEffect(() => {
+    const keys = Object.keys(tickFlashes);
+    if (keys.length === 0) return;
+    const timer = setTimeout(() => {
+      setTickFlashes({});
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [tickFlashes]);
 
   useEffect(() => {
     fetchTickers(false);
@@ -92,13 +124,15 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
           const isDown = pct !== null && pct < 0;
           const isActive = activeTickerSymbol === item.symbol;
 
+          const flash = tickFlashes[item.symbol];
+
           return (
             <button
               key={item.symbol}
               type="button"
               onClick={() => onToggleTickerSymbol?.(item.symbol)}
               aria-pressed={isActive}
-              className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-2 py-0.5 border transition-colors cursor-pointer ${
+              className={`relative overflow-hidden flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md px-2 py-0.5 border transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)] ring-1 ring-[var(--accent-primary)]'
                   : 'border-transparent hover:bg-[var(--bg-hover)]'
@@ -109,6 +143,23 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
                   : `Filter river dispatches for ${item.label} (${item.symbol})`
               }
             >
+              {flash && (
+                <span
+                  key={flash.seq}
+                  onAnimationEnd={() =>
+                    setTickFlashes((prev) => {
+                      if (!prev[item.symbol] || prev[item.symbol].seq !== flash.seq) return prev;
+                      const next = { ...prev };
+                      delete next[item.symbol];
+                      return next;
+                    })
+                  }
+                  className={`absolute inset-0 pointer-events-none rounded-md ${
+                    flash.dir === 'up' ? 'wire-ticker-flash-up' : 'wire-ticker-flash-down'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
               <span
                 className={`font-display font-extrabold tracking-tight text-[10px] uppercase ${
                   isActive ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'

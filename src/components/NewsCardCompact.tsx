@@ -16,6 +16,7 @@ interface NewsCardCompactProps {
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
   isPlayingAudio: boolean;
+  isFreshArrival?: boolean;
 }
 
 function formatCategoryBadge(cat: string): string {
@@ -37,6 +38,7 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
     onFilterSource,
     activeSourceFilter = 'all',
     isPlayingAudio,
+    isFreshArrival = false,
   }) => {
     const istTime = formatISTTime(item.publishedAt, item.timestamp);
     const pubMeta = getPublisherMeta(item.source);
@@ -72,7 +74,7 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             : isFocused
             ? 'bg-[var(--bg-hover)] border-[var(--border-strong)]'
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
-        } ${leftSpineClass}`}
+        } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
           {/* Main Content */}

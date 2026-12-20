@@ -956,7 +956,7 @@ const CURRENCY_REGEX =
 const PERCENT_REGEX = /(?:^|[\s(])([+-]?\d+(?:\.\d+)?%)(?=$|[\s).,;:!?])/g;
 const QUARTER_FY_REGEX = /\b(Q[1-4]|FY\s?\d{2,4})\b/gi;
 
-function extractSignalTags(title: string, summary: string = ''): SignalTag[] {
+export function extractSignalTags(title: string, summary: string = ''): SignalTag[] {
   const combined = `${title} ${summary}`;
   const tags: SignalTag[] = [];
   for (let i = 0; i < SIGNAL_TAG_RULES.length; i++) {
@@ -981,7 +981,7 @@ function formatMagnitudeUnit(rawUnit?: string): string {
   return '';
 }
 
-function extractMacroFigures(title: string, summary: string = ''): string[] {
+export function extractMacroFigures(title: string, summary: string = ''): string[] {
   const text = `${title} ${summary}`;
   const results: string[] = [];
   const seen = new Set<string>();
@@ -1190,8 +1190,12 @@ export function processNewsRiver(
         clusteredSources: [],
         isSurge: false,
         velocityWiresCount: 1,
-        signalTags: extractSignalTags(entry.item.title, entry.item.summary),
-        extractedFigures: extractMacroFigures(entry.item.title, entry.item.summary),
+        signalTags: Array.isArray(entry.item.signalTags)
+          ? entry.item.signalTags
+          : extractSignalTags(entry.item.title, entry.item.summary),
+        extractedFigures: Array.isArray(entry.item.extractedFigures)
+          ? entry.item.extractedFigures
+          : extractMacroFigures(entry.item.title, entry.item.summary),
       };
       return {
         ...finalized,
@@ -1324,8 +1328,12 @@ export function processNewsRiver(
       isSurge: velocity.isSurge,
       surgeWindowMinutes: velocity.surgeWindowMinutes,
       velocityWiresCount: velocity.velocityWiresCount,
-      signalTags: extractSignalTags(c.master.title, c.master.summary),
-      extractedFigures: extractMacroFigures(c.master.title, c.master.summary),
+      signalTags: Array.isArray(c.master.signalTags)
+        ? c.master.signalTags
+        : extractSignalTags(c.master.title, c.master.summary),
+      extractedFigures: Array.isArray(c.master.extractedFigures)
+        ? c.master.extractedFigures
+        : extractMacroFigures(c.master.title, c.master.summary),
     };
     return {
       ...finalized,
