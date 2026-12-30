@@ -21,6 +21,7 @@ import { NewsRiverList } from './components/NewsRiverList';
 import { ArticleReaderModal } from './components/ArticleReaderModal';
 import { WireDigestModal } from './components/WireDigestModal';
 import { BookmarksModal } from './components/BookmarksModal';
+import { AlertInboxModal } from './components/AlertInboxModal';
 import { AudioPlayerGlobal } from './components/AudioPlayerGlobal';
 import { ScrollToTopFab } from './components/ScrollToTopFab';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -60,6 +61,16 @@ import {
   MAX_CUSTOM_FEEDS,
 } from './lib/customFeeds';
 import { compileSearchQuery } from './lib/searchQueryParser';
+import {
+  AlertInboxEntry,
+  loadAlertInbox,
+  saveAlertInbox,
+  appendAlertsToInbox,
+  loadBrowserNotifPref,
+  saveBrowserNotifPref,
+  requestBrowserNotifPermission,
+  sendBrowserAlertNotification,
+} from './lib/alertInbox';
 
 const DEFAULT_WATCHLIST_KEYWORDS = ['RBI', 'Nifty', 'SEBI', 'Supreme Court', 'ISRO', 'Chennai'];
 const LAST_SEEN_STORAGE_KEY = 'live_wire_last_seen_ts';
@@ -521,7 +532,14 @@ export default function App() {
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const [isDigestOpen, setIsDigestOpen] = useState<boolean>(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState<boolean>(false);
+  const [isAlertInboxOpen, setIsAlertInboxOpen] = useState<boolean>(false);
   const [isSourceStatusOpen, setIsSourceStatusOpen] = useState<boolean>(false);
+  const [alertInbox, setAlertInbox] = useState<AlertInboxEntry[]>(loadAlertInbox);
+  const alertInboxRef = useRef(alertInbox);
+  alertInboxRef.current = alertInbox;
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(loadBrowserNotifPref);
+  const browserNotifEnabledRef = useRef(browserNotifEnabled);
+  browserNotifEnabledRef.current = browserNotifEnabled;
 
   // Source Health, Custom Wires & Sync Status
   const [sourceHealth, setSourceHealth] = useState<SourceHealthEntry[]>([]);
@@ -1801,7 +1819,36 @@ export default function App() {
     const newlyArrived = processedRiver.filter((it) => !seenItemIdsRef.current.has(it.id));
     newlyArrived.forEach((it) => seenItemIdsRef.current.add(it.id));
 
-    if (!isAutoStreaming || !isAudioSquawkEnabled || isPlayingAudio || newlyArrived.length === 0) {
+    if (!isAutoStreaming || newlyArrived.length === 0) {
+      return;
+    }
+
+    const alertCandidates = newlyArrived.filter(
+      (it) =>
+        it.urgency === 'flash' ||
+        it.isSurge ||
+        (it.matchedWatchlist && it.matchedWatchlist.length > 0)
+    );
+
+    if (alertCandidates.length > 0) {
+      const { next, added } = appendAlertsToInbox(alertInboxRef.current, alertCandidates);
+      if (added.length > 0) {
+        alertInboxRef.current = next;
+        setAlertInbox(next);
+        if (browserNotifEnabledRef.current) {
+          sendBrowserAlertNotification(added[0], (entryId) => {
+            setSelectedStoryId(entryId);
+            setAlertInbox((curr) => {
+              const updated = curr.map((e) => (e.id === entryId ? { ...e, read: true } : e));
+              saveAlertInbox(updated);
+              return updated;
+            });
+          });
+        }
+      }
+    }
+
+    if (!isAudioSquawkEnabled || isPlayingAudio) {
       return;
     }
 
@@ -1818,6 +1865,48 @@ export default function App() {
       speakSquawk(topAlert.title, prefix);
     }
   }, [processedRiver, isAutoStreaming, isAudioSquawkEnabled, isPlayingAudio, speakSquawk]);
+
+  const unreadAlertCount = useMemo(
+    () => alertInbox.reduce((acc, entry) => acc + (entry.read ? 0 : 1), 0),
+    [alertInbox]
+  );
+
+  const handleToggleBrowserNotif = useCallback(async () => {
+    if (browserNotifEnabled) {
+      setBrowserNotifEnabled(false);
+      saveBrowserNotifPref(false);
+      return;
+    }
+    const perm = await requestBrowserNotifPermission();
+    const enabled = perm === 'granted';
+    setBrowserNotifEnabled(enabled);
+    saveBrowserNotifPref(enabled);
+  }, [browserNotifEnabled]);
+
+  const handleMarkAllAlertsRead = useCallback(() => {
+    setAlertInbox((prev) => {
+      const next = prev.map((e) => (e.read ? e : { ...e, read: true }));
+      saveAlertInbox(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearAlerts = useCallback(() => {
+    setAlertInbox([]);
+    saveAlertInbox([]);
+  }, []);
+
+  const handleSelectAlertEntry = useCallback(
+    (entry: AlertInboxEntry) => {
+      setAlertInbox((prev) => {
+        const next = prev.map((e) => (e.id === entry.id ? { ...e, read: true } : e));
+        saveAlertInbox(next);
+        return next;
+      });
+      setSelectedStoryId(entry.id);
+    },
+    []
+  );
 
   const handleTestSquawk = () => {
     const sample =
@@ -2098,6 +2187,8 @@ export default function App() {
           setIsDigestOpen(false);
         } else if (isBookmarksOpen) {
           setIsBookmarksOpen(false);
+        } else if (isAlertInboxOpen) {
+          setIsAlertInboxOpen(false);
         } else if (isSourceStatusOpen) {
           setIsSourceStatusOpen(false);
         } else if (selectedStoryId) {
@@ -2107,7 +2198,7 @@ export default function App() {
         return;
       }
 
-      if (isDigestOpen || isBookmarksOpen) return;
+      if (isDigestOpen || isBookmarksOpen || isAlertInboxOpen) return;
 
       if (key >= '1' && key <= '6') {
         const ws = allWorkspaces[Number(key) - 1];
@@ -2177,6 +2268,7 @@ export default function App() {
     selectedStoryId,
     isDigestOpen,
     isBookmarksOpen,
+    isAlertInboxOpen,
     isSourceStatusOpen,
     handleToggleBookmark,
     allWorkspaces,
@@ -2213,7 +2305,7 @@ export default function App() {
 
     const resetIfForcedVisible = () => {
       const hasOpenOverlay =
-        isSourceStatusOpen || isDigestOpen || isBookmarksOpen || isSplitOpen;
+        isSourceStatusOpen || isDigestOpen || isBookmarksOpen || isAlertInboxOpen || isSplitOpen;
       const isSearchFocused =
         document.activeElement === searchInputRef.current;
       const y = Math.max(0, window.scrollY || 0);
@@ -2289,6 +2381,7 @@ export default function App() {
     isSourceStatusOpen,
     isDigestOpen,
     isBookmarksOpen,
+    isAlertInboxOpen,
     isSplitOpen,
     isMobileSearchOpen,
     revealStickyHeaderNow,
@@ -2363,6 +2456,8 @@ export default function App() {
           onSetClusterMode={(m) => setFilters((p) => ({ ...p, clusterMode: m }))}
           floodGuard={Boolean(filters.floodGuard)}
           onToggleFloodGuard={() => setFilters((p) => ({ ...p, floodGuard: !p.floodGuard }))}
+          onOpenAlerts={() => setIsAlertInboxOpen(true)}
+          unreadAlertCount={unreadAlertCount}
         />
       </div>
 
@@ -2477,6 +2572,8 @@ export default function App() {
               setSelectedStoryId(story.id);
             }}
             onToggleBookmark={handleToggleBookmark}
+            onSwipeBookmark={handleToggleBookmark}
+            onMuteSource={handleToggleMuteSource}
             onPlayAudio={handlePlayAudio}
             onFilterSource={handleFilterSource}
             activeSourceFilter={filters.source}
@@ -2515,11 +2612,13 @@ export default function App() {
         </main>
       </div>
 
-      {/* 120 FPS Floating Scroll-to-Top Arrow with SVG Progress Ring */}
+      {/* 120 FPS Ring-Free Floating Scroll-to-Top Arrow */}
       <ScrollToTopFab
         isSplitOpen={isSplitOpen}
         hasActiveAudioBar={Boolean(playingAudioItem)}
-        hasOpenModalOrSheet={Boolean(isDigestOpen || isBookmarksOpen || isSourceStatusOpen)}
+        hasOpenModalOrSheet={Boolean(
+          isDigestOpen || isBookmarksOpen || isAlertInboxOpen || isSourceStatusOpen
+        )}
         onBeforeScrollTop={() => {
           setNewWireAlertCount(0);
           revealStickyHeaderNow();
@@ -2586,6 +2685,22 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Alert Inbox History Modal */}
+      <AnimatePresence>
+        {isAlertInboxOpen && (
+          <AlertInboxModal
+            key="alert-inbox-modal"
+            entries={alertInbox}
+            browserNotifEnabled={browserNotifEnabled}
+            onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
+            onMarkAllRead={handleMarkAllAlertsRead}
+            onClearAll={handleClearAlerts}
+            onSelectEntry={handleSelectAlertEntry}
+            onClose={() => setIsAlertInboxOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Broadcast Footer (extra bottom clearance above mobile thumb nav) */}
       <footer
         className={`mt-auto border-t border-[var(--border-subtle)] py-5 pb-20 md:pb-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
@@ -2616,12 +2731,14 @@ export default function App() {
         onTapWire={() => {
           setIsDigestOpen(false);
           setIsBookmarksOpen(false);
+          setIsAlertInboxOpen(false);
           revealStickyHeaderNow();
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onTapSearch={() => {
           setIsDigestOpen(false);
           setIsBookmarksOpen(false);
+          setIsAlertInboxOpen(false);
           revealStickyHeaderNow();
           setIsMobileSearchOpen(true);
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2631,10 +2748,12 @@ export default function App() {
         }}
         onTapDigest={() => {
           setIsBookmarksOpen(false);
+          setIsAlertInboxOpen(false);
           setIsDigestOpen(true);
         }}
         onTapSaved={() => {
           setIsDigestOpen(false);
+          setIsAlertInboxOpen(false);
           setIsBookmarksOpen(true);
         }}
         onTapSync={() => {

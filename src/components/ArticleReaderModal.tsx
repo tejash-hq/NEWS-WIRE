@@ -421,9 +421,18 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     [rawMatrixEntries]
   );
 
+  const riverStoryById = useMemo(() => {
+    const map = new Map<string, NewsItem>();
+    const pool = rawRiverItems && rawRiverItems.length > 0 ? rawRiverItems : allRiverItems;
+    for (const story of pool) {
+      map.set(story.id, story);
+    }
+    return map;
+  }, [rawRiverItems, allRiverItems]);
+
   const evolutionTimeline = useMemo(() => {
-    if (!item || totalSources < 3) {
-      return { entries: [], spanLabel: '' };
+    if (!item || totalSources < 2) {
+      return { entries: [], spanLabel: '', originSource: '', latestSource: '' };
     }
     const asc = [...rawMatrixEntries].sort(
       (a, b) =>
@@ -445,10 +454,14 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       const prevTs = idx > 0 ? new Date(asc[idx - 1].publishedAt).getTime() || originTs : currTs;
       const deltaFromOriginMin = Math.max(0, Math.round((currTs - originTs) / 60000));
       const deltaFromPrevMin = Math.max(0, Math.round((currTs - prevTs) / 60000));
+      const isCurrent = entry.id === item.id;
+      const matchedStory = isCurrent ? item : riverStoryById.get(entry.id) || null;
       return {
         ...entry,
         isOrigin: idx === 0,
         isLatest: idx === asc.length - 1,
+        isCurrent,
+        matchedStory,
         deltaFromOriginMin,
         deltaFromPrevMin,
         elapsedTag: formatElapsedTag(deltaFromOriginMin),
@@ -456,8 +469,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       };
     });
 
-    return { entries, spanLabel };
-  }, [item, rawMatrixEntries, totalSources]);
+    return {
+      entries,
+      spanLabel,
+      originSource: asc[0]?.source || '',
+      latestSource: asc[asc.length - 1]?.source || '',
+    };
+  }, [item, rawMatrixEntries, totalSources, riverStoryById]);
 
   if (!item || !deterministicBrief) return null;
 
@@ -875,8 +893,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                 </div>
               </section>
 
-              {/* Developing Story Evolution Timeline (Shown automatically when 3+ wires corroborate) */}
-              {totalSources >= 3 && evolutionTimeline.entries.length >= 3 && (
+              {/* Developing Story Evolution Timeline (Shown automatically when 2+ wires corroborate) */}
+              {totalSources >= 2 && evolutionTimeline.entries.length >= 2 && (
                 <section className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                   <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-surface)]">
                     <div className="flex items-center gap-2">
@@ -890,50 +908,107 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                     </span>
                   </div>
 
+                  {/* Origin -> Latest progression strip */}
+                  <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 flex items-center gap-2 text-[10px] font-body text-[var(--text-muted)]">
+                    <span className="font-display font-bold uppercase tracking-wider text-[var(--accent-positive)] truncate max-w-[40%]">
+                      {evolutionTimeline.originSource}
+                    </span>
+                    <div className="flex-1 flex items-center gap-1 min-w-[36px]" aria-hidden="true">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-positive)] shrink-0" />
+                      <span className="h-[2px] flex-1 bg-gradient-to-r from-[var(--accent-positive)] via-[var(--accent-primary)] to-[var(--accent-warning)] rounded-full opacity-70" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warning)] shrink-0" />
+                    </div>
+                    <span className="font-display font-bold uppercase tracking-wider text-[var(--accent-warning)] truncate max-w-[40%]">
+                      {evolutionTimeline.latestSource}
+                    </span>
+                  </div>
+
                   <div className="p-4">
-                    <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-3.5">
+                    <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-3">
                       {evolutionTimeline.entries.map((node) => {
                         const meta = getPublisherMeta(node.source);
+                        const canSwitchInApp = Boolean(node.matchedStory && !node.isCurrent);
                         return (
                           <li key={node.id} className="relative">
                             <span
-                              className="absolute -left-[22px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)]"
+                              className={`absolute -left-[22px] top-2 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] ${
+                                node.isCurrent ? 'ring-2 ring-[var(--accent-primary)]' : ''
+                              }`}
                               style={{ backgroundColor: meta.dotColor }}
                               aria-hidden="true"
                             />
-                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                              <span className="font-body text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
-                                {formatISTTime(node.publishedAt, node.timestamp)}
-                              </span>
-                              <span
-                                className={`font-display text-[9px] font-extrabold uppercase tracking-wider tabular-nums px-1.5 py-0.5 rounded border ${
-                                  node.isOrigin
-                                    ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
-                                    : node.isLatest
-                                    ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
-                                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
-                                }`}
-                              >
-                                {node.isOrigin
-                                  ? node.stepLabel
-                                  : node.isLatest
-                                  ? `${node.elapsedTag} · LATEST UPDATE`
-                                  : `${node.elapsedTag} · ${node.stepLabel}`}
-                              </span>
-                              <span className="font-display text-[10px] font-extrabold text-[var(--text-primary)]">
-                                {node.source}
-                              </span>
-                            </div>
-
-                            <a
-                              href={node.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="group inline-flex items-start gap-1.5 font-body text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-primary)] leading-snug transition-colors"
+                            <div
+                              className={`rounded-lg px-2.5 py-2 -mx-1.5 border transition-colors ${
+                                node.isCurrent
+                                  ? 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
+                                  : 'border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
+                              }`}
                             >
-                              <span>{node.title}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 opacity-60 group-hover:opacity-100" />
-                            </a>
+                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                <span className="font-body text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
+                                  {formatISTTime(node.publishedAt, node.timestamp)}
+                                </span>
+                                <span
+                                  className={`font-display text-[9px] font-extrabold uppercase tracking-wider tabular-nums px-1.5 py-0.5 rounded border ${
+                                    node.isOrigin
+                                      ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                      : node.isLatest
+                                      ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] border-[var(--accent-warning-border)]'
+                                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                                  }`}
+                                >
+                                  {node.isOrigin
+                                    ? node.stepLabel
+                                    : node.isLatest
+                                    ? `${node.elapsedTag} · LATEST UPDATE`
+                                    : `${node.elapsedTag} · ${node.stepLabel}`}
+                                </span>
+                                {node.isCurrent && (
+                                  <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]">
+                                    READING
+                                  </span>
+                                )}
+                                <span className="font-display text-[10px] font-extrabold text-[var(--text-primary)]">
+                                  {node.source}
+                                </span>
+                              </div>
+
+                              <div className="flex items-start justify-between gap-2">
+                                {canSwitchInApp && node.matchedStory ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectRelatedStory(node.matchedStory!)}
+                                    className="text-left font-body text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-primary)] leading-snug transition-colors cursor-pointer flex-1 min-w-0"
+                                    title={`Read ${node.source}'s dispatch in reader`}
+                                  >
+                                    {node.title}
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={node.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={`font-body text-xs font-semibold leading-snug transition-colors flex-1 min-w-0 ${
+                                      node.isCurrent
+                                        ? 'text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)] hover:text-[var(--accent-primary)]'
+                                    }`}
+                                  >
+                                    {node.title}
+                                  </a>
+                                )}
+                                <a
+                                  href={node.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-surface)] transition-colors shrink-0"
+                                  title={`Open ${node.source} article`}
+                                  aria-label={`Open ${node.source} article`}
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
                           </li>
                         );
                       })}
@@ -1082,7 +1157,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                     </h3>
                   </div>
                   <span className="font-body text-[11px] font-medium text-[var(--text-muted)]">
-                    {totalSources >= 3 && evolutionTimeline.spanLabel
+                    {totalSources >= 2 && evolutionTimeline.spanLabel
                       ? evolutionTimeline.spanLabel
                       : 'Chronological comparison'}
                   </span>
@@ -1091,7 +1166,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   Compare headline framing and publication timestamps across every corroborating publisher carrying this dispatch.
                 </p>
 
-                {totalSources >= 3 && (
+                {totalSources >= 2 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <button
                       type="button"
@@ -1119,25 +1194,29 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                 )}
               </div>
 
-              {totalSources >= 3 && sourceSortOrder === 'evolution' ? (
+              {totalSources >= 2 && sourceSortOrder === 'evolution' ? (
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
-                  <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-4">
+                  <ol className="relative border-l-2 border-[var(--border-strong)] ml-2.5 pl-4 space-y-3.5">
                     {evolutionTimeline.entries.map((entry) => {
                       const meta = getPublisherMeta(entry.source);
+                      const canSwitchInApp = Boolean(entry.matchedStory && !entry.isCurrent);
                       return (
                         <li key={entry.id} className="relative">
                           <span
-                            className="absolute -left-[22px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)]"
+                            className={`absolute -left-[22px] top-2 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] ${
+                              entry.isCurrent ? 'ring-2 ring-[var(--accent-primary)]' : ''
+                            }`}
                             style={{ backgroundColor: meta.dotColor }}
                             aria-hidden="true"
                           />
-                          <a
-                            href={entry.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-start justify-between gap-3 rounded-lg p-2 -mx-2 hover:bg-[var(--bg-hover)] transition-colors"
+                          <div
+                            className={`flex items-start justify-between gap-3 rounded-lg p-2 -mx-2 border transition-colors ${
+                              entry.isCurrent
+                                ? 'bg-[var(--accent-primary-soft)] border-[var(--accent-primary-border)]'
+                                : 'border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
+                            }`}
                           >
-                            <div className="min-w-0 space-y-1.5">
+                            <div className="min-w-0 space-y-1.5 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5 font-body text-[11px]">
                                 <span className="font-bold text-[var(--text-primary)]">
                                   {entry.source}
@@ -1157,6 +1236,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                     ? `${entry.elapsedTag} · LATEST UPDATE`
                                     : `${entry.elapsedTag} · ${entry.stepLabel}`}
                                 </span>
+                                {entry.isCurrent && (
+                                  <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]">
+                                    READING
+                                  </span>
+                                )}
                                 {entry.isGoogleNews && (
                                   <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded font-display text-[9px] font-extrabold bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border border-[var(--accent-primary-border)]">
                                     G
@@ -1167,12 +1251,32 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                   {formatISTTime(entry.publishedAt, entry.timestamp)}
                                 </span>
                               </div>
-                              <p className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug">
-                                {entry.title}
-                              </p>
+                              {canSwitchInApp && entry.matchedStory ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectRelatedStory(entry.matchedStory!)}
+                                  className="text-left font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] hover:text-[var(--accent-primary)] leading-snug transition-colors cursor-pointer"
+                                  title={`Read ${entry.source}'s dispatch in reader`}
+                                >
+                                  {entry.title}
+                                </button>
+                              ) : (
+                                <p className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug">
+                                  {entry.title}
+                                </p>
+                              )}
                             </div>
-                            <ExternalLink className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-1" />
-                          </a>
+                            <a
+                              href={entry.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-surface)] transition-colors shrink-0"
+                              title={`Open ${entry.source} article`}
+                              aria-label={`Open ${entry.source} article`}
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
                         </li>
                       );
                     })}

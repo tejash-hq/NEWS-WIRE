@@ -102,6 +102,8 @@ interface HeaderProps {
   onSetClusterMode?: (mode: 'clustered' | 'raw') => void;
   floodGuard?: boolean;
   onToggleFloodGuard?: () => void;
+  onOpenAlerts?: () => void;
+  unreadAlertCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -160,6 +162,8 @@ export const Header: React.FC<HeaderProps> = ({
   onSetClusterMode,
   floodGuard = false,
   onToggleFloodGuard,
+  onOpenAlerts,
+  unreadAlertCount = 0,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
@@ -451,7 +455,8 @@ export const Header: React.FC<HeaderProps> = ({
     isSyncingGoogleNews || isPullingGoogleNews || isHealingStale || deepPullingSource
   );
   const showMobileSearchRow = isMobileSearchOpen || Boolean(searchQuery.trim());
-  const hasMobileAlertDot = mutedSources.length > 0 || watchlistMatchCount > 0;
+  const hasMobileAlertDot =
+    mutedSources.length > 0 || watchlistMatchCount > 0 || unreadAlertCount > 0;
   const liveTransportLabel =
     transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC';
 
@@ -1300,6 +1305,32 @@ export const Header: React.FC<HeaderProps> = ({
             />
             <span>SAVED ({bookmarkedCount})</span>
           </button>
+
+          {/* Alert Inbox History */}
+          {onOpenAlerts && (
+            <button
+              type="button"
+              onClick={onOpenAlerts}
+              className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md border transition-colors text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer ${
+                unreadAlertCount > 0
+                  ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+              }`}
+              title="Open Alert Inbox history & browser notification settings"
+            >
+              <Bell
+                className={`w-3 h-3 ${
+                  unreadAlertCount > 0 ? 'text-[var(--accent-urgent)]' : 'text-[var(--text-muted)]'
+                }`}
+              />
+              <span>ALERTS</span>
+              {unreadAlertCount > 0 && (
+                <span className="font-body font-bold text-[10px] px-1 rounded bg-[var(--accent-urgent)] text-white">
+                  {unreadAlertCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Right Utility: Keyboard Hints, Theme Switcher, Light/Dark Toggle & Live IST Clock */}
@@ -1880,6 +1911,26 @@ export const Header: React.FC<HeaderProps> = ({
                   </span>
                 </button>
               </div>
+
+              {onOpenAlerts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileSettingsOpen(false);
+                    onOpenAlerts();
+                  }}
+                  className={`w-full font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                    unreadAlertCount > 0
+                      ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>
+                    ALERT INBOX{unreadAlertCount > 0 ? ` (${unreadAlertCount} UNREAD)` : ''}
+                  </span>
+                </button>
+              )}
 
               {/* 5 Broadcast Theme Swatch Pills */}
               <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]">

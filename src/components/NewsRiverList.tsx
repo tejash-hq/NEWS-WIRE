@@ -5,9 +5,10 @@ import { NewsCardCompact } from './NewsCardCompact';
 import { NewsCardRich } from './NewsCardRich';
 import { NewsCardWire } from './NewsCardWire';
 import { TerminalWallView } from './TerminalWallView';
+import { SwipeableRow } from './SwipeableRow';
 import { Radio, Clock, RotateCcw, Globe, CheckCheck } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
-import { isEnglishOnlyItem } from '../lib/storyIntelligence';
+import { isEnglishOnlyItem, getPublisherMeta } from '../lib/storyIntelligence';
 import { getTickerMeta } from '../lib/tickerIntelligence';
 
 const INITIAL_RENDER_LIMIT = 90;
@@ -22,6 +23,8 @@ interface NewsRiverListProps {
   isSplitOpen: boolean;
   onOpenStory: (item: NewsItem, index?: number) => void;
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
+  onSwipeBookmark?: (id: string) => void;
+  onMuteSource?: (sourceKey: string) => void;
   onPlayAudio: (item: NewsItem, e: React.MouseEvent) => void;
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
@@ -48,6 +51,8 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   isSplitOpen,
   onOpenStory,
   onToggleBookmark,
+  onSwipeBookmark,
+  onMuteSource,
   onPlayAudio,
   onFilterSource,
   activeSourceFilter = 'all',
@@ -83,6 +88,22 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   const handleOpenStoryStable = useCallback((story: NewsItem) => {
     const idx = visibleItemsRef.current.indexOf(story);
     onOpenStoryRef.current(story, idx >= 0 ? idx : undefined);
+  }, []);
+
+  const onSwipeBookmarkRef = useRef(onSwipeBookmark);
+  onSwipeBookmarkRef.current = onSwipeBookmark;
+  const handleSwipeBookmarkStable = useCallback((id: string) => {
+    if (onSwipeBookmarkRef.current) {
+      onSwipeBookmarkRef.current(id);
+    }
+  }, []);
+
+  const onMuteSourceRef = useRef(onMuteSource);
+  onMuteSourceRef.current = onMuteSource;
+  const handleSwipeMuteStable = useCallback((sourceKey: string) => {
+    if (onMuteSourceRef.current) {
+      onMuteSourceRef.current(sourceKey);
+    }
   }, []);
 
   useEffect(() => {
@@ -424,16 +445,25 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   else rowRefs.current.delete(idx);
                 }}
               >
-                <NewsCardWire
-                  item={item}
-                  isFocused={focusedIndex === idx}
-                  isSelected={selectedStoryId === item.id}
-                  onOpenStory={handleOpenStoryStable}
-                  onToggleBookmark={onToggleBookmark}
-                  onFilterSource={onFilterSource}
-                  activeSourceFilter={activeSourceFilter}
-                  isFreshArrival={freshArrivalIds?.has(item.id)}
-                />
+                <SwipeableRow
+                  itemId={item.id}
+                  sourceKey={getPublisherMeta(item.source).canonicalKey}
+                  isBookmarked={Boolean(item.isBookmarked)}
+                  roundedClass="rounded-none"
+                  onSwipeBookmark={handleSwipeBookmarkStable}
+                  onSwipeMute={onMuteSource ? handleSwipeMuteStable : undefined}
+                >
+                  <NewsCardWire
+                    item={item}
+                    isFocused={focusedIndex === idx}
+                    isSelected={selectedStoryId === item.id}
+                    onOpenStory={handleOpenStoryStable}
+                    onToggleBookmark={onToggleBookmark}
+                    onFilterSource={onFilterSource}
+                    activeSourceFilter={activeSourceFilter}
+                    isFreshArrival={freshArrivalIds?.has(item.id)}
+                  />
+                </SwipeableRow>
               </div>
             </React.Fragment>
           ))}
@@ -449,18 +479,27 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   else rowRefs.current.delete(idx);
                 }}
               >
-                <NewsCardCompact
-                  item={item}
-                  isFocused={focusedIndex === idx}
-                  isSelected={selectedStoryId === item.id}
-                  onOpenStory={handleOpenStoryStable}
-                  onToggleBookmark={onToggleBookmark}
-                  onPlayAudio={onPlayAudio}
-                  onFilterSource={onFilterSource}
-                  activeSourceFilter={activeSourceFilter}
-                  isPlayingAudio={playingAudioId === item.id}
-                  isFreshArrival={freshArrivalIds?.has(item.id)}
-                />
+                <SwipeableRow
+                  itemId={item.id}
+                  sourceKey={getPublisherMeta(item.source).canonicalKey}
+                  isBookmarked={Boolean(item.isBookmarked)}
+                  roundedClass="rounded-xl"
+                  onSwipeBookmark={handleSwipeBookmarkStable}
+                  onSwipeMute={onMuteSource ? handleSwipeMuteStable : undefined}
+                >
+                  <NewsCardCompact
+                    item={item}
+                    isFocused={focusedIndex === idx}
+                    isSelected={selectedStoryId === item.id}
+                    onOpenStory={handleOpenStoryStable}
+                    onToggleBookmark={onToggleBookmark}
+                    onPlayAudio={onPlayAudio}
+                    onFilterSource={onFilterSource}
+                    activeSourceFilter={activeSourceFilter}
+                    isPlayingAudio={playingAudioId === item.id}
+                    isFreshArrival={freshArrivalIds?.has(item.id)}
+                  />
+                </SwipeableRow>
               </div>
             </React.Fragment>
           ))}
