@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Radio,
   Activity,
@@ -28,6 +29,7 @@ import {
   Rss,
   Download,
   Upload,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { LiveWireLogo } from './LiveWireLogo';
 import {
@@ -92,6 +94,14 @@ interface HeaderProps {
   totalRiverCount?: number;
   onExportDeskConfig?: () => void;
   onImportDeskConfig?: (rawJsonText: string) => Promise<{ ok: boolean; message: string }>;
+  isMobileSearchOpen?: boolean;
+  setIsMobileSearchOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+  showMobileTicker?: boolean;
+  onToggleMobileTicker?: () => void;
+  clusterMode?: 'clustered' | 'raw';
+  onSetClusterMode?: (mode: 'clustered' | 'raw') => void;
+  floodGuard?: boolean;
+  onToggleFloodGuard?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -142,10 +152,19 @@ export const Header: React.FC<HeaderProps> = ({
   totalRiverCount = 0,
   onExportDeskConfig,
   onImportDeskConfig,
+  isMobileSearchOpen = false,
+  setIsMobileSearchOpen,
+  showMobileTicker = false,
+  onToggleMobileTicker,
+  clusterMode = 'clustered',
+  onSetClusterMode,
+  floodGuard = false,
+  onToggleFloodGuard,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
+  const [isMobileSettingsOpen, setIsMobileSettingsOpen] = useState<boolean>(false);
   const [newKeyword, setNewKeyword] = useState<string>('');
   const [sourceFilterText, setSourceFilterText] = useState<string>('');
   const [sourceSubFilter, setSourceSubFilter] = useState<
@@ -252,6 +271,15 @@ export const Header: React.FC<HeaderProps> = ({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [isThemeMenuOpen]);
+
+  useEffect(() => {
+    if (!isMobileSettingsOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobileSettingsOpen(false);
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isMobileSettingsOpen]);
 
   const handleKeywordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -422,6 +450,10 @@ export const Header: React.FC<HeaderProps> = ({
   const isWireNetworkActive = Boolean(
     isSyncingGoogleNews || isPullingGoogleNews || isHealingStale || deepPullingSource
   );
+  const showMobileSearchRow = isMobileSearchOpen || Boolean(searchQuery.trim());
+  const hasMobileAlertDot = mutedSources.length > 0 || watchlistMatchCount > 0;
+  const liveTransportLabel =
+    transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC';
 
   return (
     <header className="relative wire-glass-bar border-b text-[var(--text-primary)] theme-surface">
@@ -433,13 +465,19 @@ export const Header: React.FC<HeaderProps> = ({
         {isWireNetworkActive && <div className="h-full wire-sync-laser" />}
       </div>
       {/* Tier 1: Utility & Broadcast Desk Rail */}
-      <div className="px-2.5 sm:px-4 py-1 sm:py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 theme-surface">
+      <div
+        className={`${
+          isWatchlistOpen || isSourceStatusOpen
+            ? 'block md:flex h-0 p-0 border-0 overflow-visible md:h-auto md:px-4 md:py-1.5 md:border-b'
+            : 'hidden md:flex md:px-4 md:py-1.5 md:border-b'
+        } border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs flex-wrap items-center justify-between gap-1.5 sm:gap-2 theme-surface`}
+      >
         {/* Left Desk Controls */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
           {/* Auto Stream Toggle */}
           <button
             onClick={() => setIsAutoStreaming(!isAutoStreaming)}
-            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+            className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
               isAutoStreaming
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--accent-urgent-border)]'
                 : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -459,7 +497,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Adaptive Live Wire Connection Status Pill (compact dot on < md) */}
           {isAutoStreaming && (isSseConnected || transportMode === 'poll') && (
             <span
-              className="font-display inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[10px] font-extrabold tracking-wider uppercase bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] whitespace-nowrap select-none"
+              className="hidden md:inline-flex font-display items-center gap-1.5 px-2 py-1 rounded-md text-[10px] font-extrabold tracking-wider uppercase bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border border-[var(--accent-positive-border)] whitespace-nowrap select-none"
               title={
                 transportMode === 'sse' && isSseConnected
                   ? 'Connected to real-time SSE wire push'
@@ -467,16 +505,14 @@ export const Header: React.FC<HeaderProps> = ({
               }
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-positive)] animate-pulse" />
-              <span className="hidden md:inline">
-                {transportMode === 'sse' && isSseConnected ? 'LIVE SSE' : 'LIVE SYNC'}
-              </span>
+              <span>{liveTransportLabel}</span>
             </span>
           )}
 
           {/* Audio Squawk Toggle */}
           <button
             onClick={() => setIsAudioSquawkEnabled(!isAudioSquawkEnabled)}
-            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+            className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
               isAudioSquawkEnabled
                 ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
                 : 'bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -499,7 +535,7 @@ export const Header: React.FC<HeaderProps> = ({
                 setIsSourceStatusOpen(false);
                 setIsThemeMenuOpen(false);
               }}
-              className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
                 watchlistOnly || isWatchlistOpen
                   ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -524,7 +560,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isWatchlistOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
+                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -622,7 +658,7 @@ export const Header: React.FC<HeaderProps> = ({
                 setIsWatchlistOpen(false);
                 setIsThemeMenuOpen(false);
               }}
-              className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
+              className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors border whitespace-nowrap cursor-pointer ${
                 isSourceStatusOpen || mutedSources.length > 0
                   ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
                   : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
@@ -643,7 +679,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isSourceStatusOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[78dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[490px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
+                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[78dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[490px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -1251,7 +1287,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Saved Bookmarks */}
           <button
             onClick={onOpenBookmarks}
-            className={`font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer ${
+            className={`hidden md:flex font-display items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors text-[10px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap cursor-pointer ${
               bookmarkedCount === 0
                 ? 'text-[var(--text-muted)] opacity-70 hover:opacity-100 hover:text-[var(--text-primary)]'
                 : 'text-[var(--text-primary)]'
@@ -1267,7 +1303,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Right Utility: Keyboard Hints, Theme Switcher, Light/Dark Toggle & Live IST Clock */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="hidden md:flex items-center gap-1.5 sm:gap-2">
           <span className="hidden 2xl:inline-flex items-center gap-2 font-body text-[10px] font-medium text-[var(--text-muted)] mr-1">
             <span>J/K Nav</span>
             <span className="opacity-40">·</span>
@@ -1406,72 +1442,145 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Tier 2: Brand Wordmark, Wire Search & Primary Desk Actions */}
-      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 py-2 sm:py-2.5 flex flex-col md:flex-row items-center justify-between gap-2 sm:gap-2.5">
-        {/* Mobile Row 1: Logo + View Density Switcher side-by-side (< md); Desktop: Logo */}
-        <div className="flex items-center justify-between w-full md:w-auto shrink-0 gap-2">
-          <LiveWireLogo size="md" isLive={isAutoStreaming} />
+      <div className="max-w-[1840px] mx-auto px-3 sm:px-4 py-0 md:py-2.5 flex flex-col md:flex-row items-center justify-between gap-0 md:gap-2.5">
+        {/* Mobile Single-Row 48px Bar (< md); Desktop Logo */}
+        <div className="flex items-center justify-between w-full md:w-auto h-12 md:h-auto shrink-0 gap-2">
+          <LiveWireLogo size="sm" isLive={isAutoStreaming} className="md:hidden" />
+          <LiveWireLogo size="md" isLive={isAutoStreaming} className="hidden md:inline-flex" />
 
-          {/* Mobile-only View Density Switcher paired on Logo row */}
-          <div className="md:hidden bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] flex items-center gap-0.5 shrink-0">
+          {/* Mobile-only Compact Controls: Search Toggle, 4-Way Density, Theme Wipe & Settings Sheet */}
+          <div className="md:hidden flex items-center gap-1.5 shrink-0">
             <button
-              onClick={() => setDensity('compact')}
-              className={`p-1.5 rounded transition-colors cursor-pointer ${
-                density === 'compact'
-                  ? 'wire-accent-btn'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              type="button"
+              onClick={() => {
+                if (setIsMobileSearchOpen) {
+                  setIsMobileSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setTimeout(() => searchInputRef.current?.focus(), 60);
+                    }
+                    return next;
+                  });
+                }
+              }}
+              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                showMobileSearchRow
+                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
               }`}
-              title="Compact Wire View"
-              aria-label="Compact Wire View"
+              title="Toggle search bar"
+              aria-label="Toggle search bar"
             >
-              <LayoutList className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5" />
             </button>
+
+            <div className="bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={() => setDensity('compact')}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  density === 'compact'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Compact Wire View"
+                aria-label="Compact Wire View"
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setDensity('rich')}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  density === 'rich'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Rich River View"
+                aria-label="Rich River View"
+              >
+                <Grid2X2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setDensity('headline_wire')}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  density === 'headline_wire'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="Headline Ticker View"
+                aria-label="Headline Ticker View"
+              >
+                <ListFilter className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setDensity('terminal_wall')}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  density === 'terminal_wall'
+                    ? 'wire-accent-btn'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+                title="3-Column Terminal Wall View"
+                aria-label="3-Column Terminal Wall View"
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             <button
-              onClick={() => setDensity('rich')}
-              className={`p-1.5 rounded transition-colors cursor-pointer ${
-                density === 'rich'
-                  ? 'wire-accent-btn'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-              title="Rich River View"
-              aria-label="Rich River View"
+              type="button"
+              onClick={onToggleThemeMode}
+              className="p-1.5 rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+              title={
+                themeMode === 'dark'
+                  ? 'Switch to Light Broadcast Mode'
+                  : 'Switch to Dark Broadcast Mode'
+              }
+              aria-label={themeMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
-              <Grid2X2 className="w-3.5 h-3.5" />
+              {themeMode === 'dark' ? (
+                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              )}
             </button>
+
             <button
-              onClick={() => setDensity('headline_wire')}
-              className={`p-1.5 rounded transition-colors cursor-pointer ${
-                density === 'headline_wire'
-                  ? 'wire-accent-btn'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              type="button"
+              onClick={() => {
+                setIsWatchlistOpen(false);
+                setIsSourceStatusOpen(false);
+                setIsMobileSettingsOpen((prev) => !prev);
+              }}
+              className={`relative p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                isMobileSettingsOpen
+                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
               }`}
-              title="Headline Ticker View"
-              aria-label="Headline Ticker View"
+              title="Open terminal controls"
+              aria-label="Open terminal controls"
             >
-              <ListFilter className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setDensity('terminal_wall')}
-              className={`p-1.5 rounded transition-colors cursor-pointer ${
-                density === 'terminal_wall'
-                  ? 'wire-accent-btn'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-              title="3-Column Terminal Wall View"
-              aria-label="3-Column Terminal Wall View"
-            >
-              <Columns3 className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {hasMobileAlertDot && (
+                <span
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--accent-urgent)]"
+                  aria-hidden="true"
+                />
+              )}
             </button>
           </div>
         </div>
 
         {/* Search Input + Live Google News Pull */}
-        <div className="flex items-center gap-1.5 sm:gap-2 w-full md:flex-1 md:max-w-xl min-w-0">
+        <div
+          className={`${
+            showMobileSearchRow ? 'flex pb-2 md:pb-0' : 'hidden md:flex'
+          } items-center gap-1.5 sm:gap-2 w-full md:flex-1 md:max-w-xl min-w-0`}
+        >
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3 top-2.5 w-4 h-4 text-[var(--text-muted)]" />
             <input
               ref={searchInputRef}
               type="text"
-              placeholder='Search wire ("phrase", -exclude, A | B, press /)...'
+              placeholder='Search wire ("phrase", -exclude, A | B)...'
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
@@ -1486,9 +1595,21 @@ export const Header: React.FC<HeaderProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <span className="hidden sm:inline-flex items-center justify-center absolute right-2.5 top-2 px-1.5 py-0.5 font-display text-[10px] font-bold text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded pointer-events-none">
-                /
-              </span>
+              <>
+                <span className="hidden md:inline-flex items-center justify-center absolute right-2.5 top-2 px-1.5 py-0.5 font-display text-[10px] font-bold text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded pointer-events-none">
+                  /
+                </span>
+                {setIsMobileSearchOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileSearchOpen(false)}
+                    className="md:hidden absolute right-2.5 top-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer p-0.5"
+                    aria-label="Close search bar"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </>
             )}
           </div>
 
@@ -1521,7 +1642,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Desk Commands & Desktop View Density Switcher */}
-        <div className="header-actions-wrapper flex items-center justify-end gap-2 w-full md:w-auto shrink-0">
+        <div className="header-actions-wrapper hidden md:flex items-center justify-end gap-2 w-full md:w-auto shrink-0">
           <div className="action-buttons-group grid grid-cols-2 gap-1.5 w-full md:flex md:flex-row md:w-auto md:gap-2">
             {/* Sync RSS Feeds */}
             <button
@@ -1606,6 +1727,216 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Mobile Desk Settings Bottom Sheet (portaled outside transformed sticky shell) */}
+      {isMobileSettingsOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 md:hidden flex flex-col justify-end"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Terminal controls"
+          >
+            <button
+              type="button"
+              onClick={() => setIsMobileSettingsOpen(false)}
+              className="absolute inset-0 bg-black/65 cursor-default"
+              aria-label="Close terminal controls backdrop"
+            />
+            <div
+              className="relative rounded-t-2xl bg-[var(--bg-surface)] border-t border-[var(--border-strong)] p-4 space-y-3.5 max-h-[82dvh] overflow-y-auto theme-surface"
+              style={{
+                paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))',
+                boxShadow: 'var(--shadow-elevated)',
+              }}
+            >
+              {/* Sheet Header */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-display text-xs font-extrabold uppercase tracking-wider text-[var(--text-primary)]">
+                    TERMINAL CONTROLS
+                  </span>
+                  <span
+                    className={`font-display inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider border whitespace-nowrap ${
+                      isAutoStreaming
+                        ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isAutoStreaming
+                          ? 'bg-[var(--accent-positive)] animate-pulse'
+                          : 'bg-[var(--text-muted)]'
+                      }`}
+                    />
+                    {isAutoStreaming ? liveTransportLabel : 'PAUSED'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileSettingsOpen(false)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  aria-label="Close terminal controls"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* 2x2 Quick Toggles Grid */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAutoStreaming(!isAutoStreaming)}
+                  className={`font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                    isAutoStreaming
+                      ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <Radio className={`w-3.5 h-3.5 ${isAutoStreaming ? 'animate-pulse' : ''}`} />
+                  <span>STREAM: {isAutoStreaming ? 'ON' : 'OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsAudioSquawkEnabled(!isAudioSquawkEnabled)}
+                  className={`font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                    isAudioSquawkEnabled
+                      ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  {isAudioSquawkEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                  <span>SQUAWK: {isAudioSquawkEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onToggleMobileTicker?.()}
+                  className={`font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                    showMobileTicker
+                      ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>TICKER: {showMobileTicker ? 'ON' : 'OFF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onToggleFloodGuard?.()}
+                  className={`font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                    floodGuard
+                      ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>FLOOD GUARD: {floodGuard ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+
+              {/* Mode Switcher Row */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => onSetClusterMode?.('clustered')}
+                  className={`font-display py-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                    clusterMode === 'clustered'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-xs'
+                      : 'border border-transparent text-[var(--text-muted)]'
+                  }`}
+                >
+                  CLUSTERED
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetClusterMode?.('raw')}
+                  className={`font-display py-2 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                    clusterMode === 'raw'
+                      ? 'wire-accent-btn border border-transparent'
+                      : 'border border-transparent text-[var(--text-muted)]'
+                  }`}
+                >
+                  RAW WIRE
+                </button>
+              </div>
+
+              {/* Deep Drawers Row */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileSettingsOpen(false);
+                    setIsSourceStatusOpen(false);
+                    setIsWatchlistOpen(true);
+                  }}
+                  className="font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+                  <span>WATCHLIST ({watchlistKeywords.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileSettingsOpen(false);
+                    setIsWatchlistOpen(false);
+                    setIsSourceStatusOpen(true);
+                  }}
+                  className="font-display flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[10px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                >
+                  <Server className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  <span>
+                    SOURCES ({healthCounts.live + healthCounts.failover}/{healthCounts.total})
+                  </span>
+                </button>
+              </div>
+
+              {/* 5 Broadcast Theme Swatch Pills */}
+              <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="font-display text-[10px] font-extrabold uppercase tracking-wider text-[var(--text-muted)]">
+                    BROADCAST THEME ({themeMode.toUpperCase()})
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {THEME_DEFINITIONS.map((themeDef) => {
+                    const isSelected = themeDef.id === themeId;
+                    const swatch =
+                      themeMode === 'dark' ? themeDef.darkSwatch : themeDef.lightSwatch;
+                    return (
+                      <button
+                        key={themeDef.id}
+                        type="button"
+                        onClick={() => onSelectTheme(themeDef.id)}
+                        className={`font-display inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-[var(--border-strong)] shrink-0"
+                          style={{ backgroundColor: swatch.accent }}
+                        />
+                        <span>{themeDef.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </header>
   );
 };

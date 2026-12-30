@@ -77,7 +77,7 @@ export const BreakingSurgeRibbon: React.FC<BreakingSurgeRibbonProps> = ({
       role="region"
       aria-label="Live breaking and surge alerts"
     >
-      <div className="max-w-[1600px] mx-auto px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2.5 min-w-0">
+      <div className="max-w-[1840px] mx-auto px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2.5 min-w-0">
         {/* Left Urgent Indicator + Timestamp + Source + Clickable Headline */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <span
@@ -88,14 +88,18 @@ export const BreakingSurgeRibbon: React.FC<BreakingSurgeRibbonProps> = ({
           {current.isSurge ? (
             <span className="font-display inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-warning)] bg-[var(--accent-warning-soft)] border border-[var(--accent-warning-border)] shrink-0 whitespace-nowrap">
               <Zap className="w-3 h-3" />
-              <span>
+              <span className="sm:hidden">
+                SURGE · {wireCount}W/{windowMins}m
+              </span>
+              <span className="hidden sm:inline">
                 SURGE · {wireCount} WIRES / {windowMins}M
               </span>
             </span>
           ) : (
             <span className="font-display inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider text-[var(--accent-urgent)] bg-[var(--accent-urgent-soft)] border border-[var(--accent-urgent-border)] shrink-0 whitespace-nowrap">
               <Flame className="w-3 h-3" />
-              <span>FLASH ALERT</span>
+              <span className="sm:hidden">FLASH</span>
+              <span className="hidden sm:inline">FLASH ALERT</span>
             </span>
           )}
 
@@ -114,7 +118,7 @@ export const BreakingSurgeRibbon: React.FC<BreakingSurgeRibbonProps> = ({
           <button
             type="button"
             onClick={() => onOpenStory(current)}
-            className="font-display font-bold text-xs text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-colors truncate text-left cursor-pointer min-w-0 flex-1"
+            className="font-display font-bold text-[11.5px] sm:text-xs leading-snug text-[var(--text-primary)] hover:text-[var(--accent-primary)] transition-colors line-clamp-2 sm:truncate text-left cursor-pointer min-w-0 flex-1"
             title={sanitizeNewsText(current.title)}
           >
             {sanitizeNewsText(current.title)}

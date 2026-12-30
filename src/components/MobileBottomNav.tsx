@@ -29,7 +29,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="fixed inset-x-0 bottom-0 z-30 md:hidden bg-[var(--bg-glass)] border-t border-[var(--border-subtle)] theme-surface"
+      className="fixed inset-x-0 bottom-0 z-30 md:hidden bg-[var(--bg-surface)] border-t border-[var(--border-strong)] theme-surface"
       style={{
         paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         boxShadow: '0 -8px 24px -12px rgba(0, 0, 0, 0.45)',

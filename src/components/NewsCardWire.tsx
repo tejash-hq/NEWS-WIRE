@@ -78,7 +78,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Fixed Terminal Columns on sm+: Time (72px) + Category (76px) */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
           <span
             title={fullIstTime}
             className="font-body font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)] text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap"
@@ -88,6 +88,21 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
 
           <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] sm:w-[76px] whitespace-nowrap tracking-wider">
             [{formatCategoryShort(item.category)}]
+          </span>
+
+          <span className="md:hidden inline-flex items-center gap-1 min-w-0">
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: pubMeta.dotColor }}
+            />
+            <span className="max-w-[135px] truncate font-body font-semibold text-[11px] text-[var(--text-secondary)]">
+              {item.source}
+            </span>
+            {clusterCount > 0 && (
+              <span className="font-body font-bold tabular-nums text-[10px] text-[var(--text-muted)] shrink-0">
+                +{clusterCount}
+              </span>
+            )}
           </span>
         </div>
 
@@ -123,7 +138,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
           </div>
 
           {/* Column 4: Right Publisher & Graduated Corroboration Rail */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto pl-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto pl-2 md:min-w-[210px] md:justify-end">
             {primarySignalTag && (
               <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded font-display text-[9px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] whitespace-nowrap">
                 {primarySignalTag}

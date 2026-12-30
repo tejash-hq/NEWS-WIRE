@@ -3,17 +3,15 @@ import { Flame, Activity, Bell, Server, ChevronUp, ChevronDown } from 'lucide-re
 import { NewsItem, SourceHealthEntry } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
 
-const COMPACT_KPI_STORAGE_KEY = 'live_wire_compact_kpis_v1';
+const COMPACT_KPI_STORAGE_KEY = 'live_wire_compact_kpis_v2';
 
 function loadCompactKpiPref(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return true;
   try {
     const saved = localStorage.getItem(COMPACT_KPI_STORAGE_KEY);
-    if (saved === 'true') return true;
-    if (saved === 'false') return false;
-    return window.innerWidth < 768;
+    return saved === null ? true : saved === 'true';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -131,7 +129,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
   if (isCompact) {
     return (
       <div className="h-[34px] bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center theme-surface">
-        <div className="max-w-[1600px] w-full mx-auto flex items-center justify-between gap-2 min-w-0">
+        <div className="max-w-[1840px] w-full mx-auto flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 sm:gap-3 overflow-x-auto scrollbar-none min-w-0 text-[10px] sm:text-[11px]">
             <span className="inline-flex items-center gap-1.5 font-display font-extrabold uppercase tracking-wider text-[var(--text-primary)] whitespace-nowrap shrink-0">
               <Activity className="w-3 h-3 text-[var(--accent-primary)]" />
@@ -209,7 +207,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
             title="Expand 4 KPI Cards"
             aria-label="Expand KPI cards"
           >
-            <span className="hidden sm:inline">KPI CARDS</span>
+            <span className="hidden sm:inline">EXPAND KPIs</span>
             <ChevronDown className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -219,7 +217,7 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
 
   return (
     <div className="bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] py-2 sm:py-2.5 px-3 sm:px-4 theme-surface">
-      <div className="max-w-[1600px] mx-auto flex items-stretch gap-2">
+      <div className="max-w-[1840px] mx-auto flex items-stretch gap-2">
         <div className="flex-1 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 min-w-0">
           {/* KPI 1: Total Dispatches */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] border-t-2 border-t-[var(--accent-primary)] rounded-xl p-2.5 sm:px-3.5 sm:py-2.5 flex items-center justify-between gap-2 theme-surface min-w-0">

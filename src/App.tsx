@@ -336,8 +336,17 @@ export default function App() {
   }));
   const [isSpikeBarVisible, setIsSpikeBarVisible] = useState<boolean>(loadSpikeBarPref);
   const [showMobileTicker, setShowMobileTicker] = useState<boolean>(loadMobileTickerPref);
+  const [isMobileSearchOpen, setIsMobileSearchOpen] = useState<boolean>(() =>
+    Boolean(filters.searchQuery.trim())
+  );
   const [isHeaderAutoHidden, setIsHeaderAutoHidden] = useState<boolean>(false);
   const lastScrollYRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (filters.searchQuery.trim()) {
+      setIsMobileSearchOpen(true);
+    }
+  }, [filters.searchQuery]);
 
   useEffect(() => {
     try {
@@ -2212,6 +2221,14 @@ export default function App() {
           totalRiverCount={processedRiver.length}
           onExportDeskConfig={handleExportDeskConfig}
           onImportDeskConfig={handleImportDeskConfig}
+          isMobileSearchOpen={isMobileSearchOpen}
+          setIsMobileSearchOpen={setIsMobileSearchOpen}
+          showMobileTicker={showMobileTicker}
+          onToggleMobileTicker={() => setShowMobileTicker((p) => !p)}
+          clusterMode={filters.clusterMode || 'clustered'}
+          onSetClusterMode={(m) => setFilters((p) => ({ ...p, clusterMode: m }))}
+          floodGuard={Boolean(filters.floodGuard)}
+          onToggleFloodGuard={() => setFilters((p) => ({ ...p, floodGuard: !p.floodGuard }))}
         />
       </div>
 
@@ -2310,7 +2327,7 @@ export default function App() {
 
       {/* Main Split-Capable River Viewport */}
       <div className={`flex-1 transition-all duration-200 ${isSplitOpen ? 'lg:pr-[40%]' : ''}`}>
-        <main className="max-w-[1600px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
+        <main className="max-w-[1840px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
           <NewsRiverList
             items={filteredItems}
             wallItems={wallItems}
@@ -2429,7 +2446,7 @@ export default function App() {
           isSplitOpen ? 'lg:pr-[40%]' : ''
         }`}
       >
-        <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+        <div className="max-w-[1840px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="font-display font-black uppercase tracking-tight text-[var(--text-primary)]">
               LIVE WIRE
@@ -2460,6 +2477,7 @@ export default function App() {
           setIsDigestOpen(false);
           setIsBookmarksOpen(false);
           setIsHeaderAutoHidden(false);
+          setIsMobileSearchOpen(true);
           window.scrollTo({ top: 0, behavior: 'smooth' });
           setTimeout(() => {
             searchInputRef.current?.focus();

@@ -160,6 +160,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
   const tickerMeta = getTickerMeta(filters.tickerSymbol);
   const clusterMode = filters.clusterMode || 'clustered';
   const sortMode = filters.sortMode || 'chrono';
+  const neutralActiveClass =
+    'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-xs';
 
   const isFiltered =
     filters.category !== 'all' ||
@@ -209,8 +211,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
   };
 
   return (
-    <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-2.5 px-3 sm:px-4 theme-surface">
-      <div className="max-w-[1600px] mx-auto flex flex-col gap-2">
+    <div className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] py-1.5 sm:py-2 px-3 sm:px-4 theme-surface">
+      <div className="max-w-[1840px] mx-auto flex flex-col gap-2">
         {/* Saved Desk Workspaces Bar */}
         {workspaces.length > 0 && onApplyWorkspace && onSaveWorkspace && onDeleteWorkspace && (
           <WorkspacesBar
@@ -268,9 +270,9 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
 
         {/* Row 2: Time Window, Active Source Pill, Urgency, Reset & Desk Sub-Filters */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+          <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 overflow-x-auto scrollbar-none w-full md:w-auto pb-0.5 md:pb-0">
             <div
-              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] max-w-full overflow-x-auto scrollbar-none"
+              className="flex items-center gap-0.5 bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0"
               role="group"
               aria-label="Time window filter"
             >
@@ -284,8 +286,10 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                     title={opt.title}
                     className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
                       isActive
-                        ? 'wire-accent-btn'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                        ? opt.id === 'all_day'
+                          ? neutralActiveClass
+                          : 'wire-accent-btn border border-transparent'
+                        : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     {opt.label}
@@ -310,8 +314,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                 onClick={() => setFilters((prev) => ({ ...prev, clusterMode: 'clustered' }))}
                 className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
                   clusterMode === 'clustered' && filters.source === 'all'
-                    ? 'wire-accent-btn'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    ? neutralActiveClass
+                    : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 CLUSTERED
@@ -321,8 +325,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                 onClick={() => setFilters((prev) => ({ ...prev, clusterMode: 'raw' }))}
                 className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
                   clusterMode === 'raw' || filters.source !== 'all'
-                    ? 'wire-accent-btn'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    ? 'wire-accent-btn border border-transparent'
+                    : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 RAW WIRE
@@ -363,8 +367,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                 onClick={() => setFilters((prev) => ({ ...prev, sortMode: 'chrono' }))}
                 className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
                   sortMode === 'chrono'
-                    ? 'wire-accent-btn'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    ? neutralActiveClass
+                    : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 CHRONO
@@ -374,8 +378,8 @@ export const TopicFilters: React.FC<TopicFiltersProps> = ({
                 onClick={() => setFilters((prev) => ({ ...prev, sortMode: 'priority' }))}
                 className={`font-display px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap cursor-pointer ${
                   sortMode === 'priority'
-                    ? 'wire-accent-btn'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    ? 'wire-accent-btn border border-transparent'
+                    : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 QUANT RANK
