@@ -9,12 +9,6 @@ interface ScrollToTopFabProps {
   onBeforeScrollTop?: () => void;
 }
 
-const SHOW_AFTER_PX = 220;
-const INSTANT_TOP_THRESHOLD_PX = 80;
-const WARP_THRESHOLD_PX = 850;
-const WARP_START_PX = 650;
-const GLIDE_DURATION_MS = 140;
-
 export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
   isSplitOpen,
   hasActiveAudioBar,
@@ -23,116 +17,97 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
 }) => {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const wasVisibleRef = useRef<boolean>(false);
-  const overlayOpenRef = useRef<boolean>(hasOpenModalOrSheet);
-  const glideRafRef = useRef<number | null>(null);
-
-  overlayOpenRef.current = hasOpenModalOrSheet;
-
-  const syncVisibility = useCallback(() => {
-    const btn = buttonRef.current;
-    if (!btn || typeof window === 'undefined') return;
-    const nextVisible = window.scrollY > SHOW_AFTER_PX && !overlayOpenRef.current;
-    if (nextVisible !== wasVisibleRef.current) {
-      wasVisibleRef.current = nextVisible;
-      btn.dataset.visible = nextVisible ? 'true' : 'false';
-    }
-  }, []);
-
-  useEffect(() => {
-    syncVisibility();
-  }, [hasOpenModalOrSheet, syncVisibility]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let ticking = false;
-
-    const handleScroll = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        ticking = false;
-        syncVisibility();
-      });
-    };
-
-    syncVisibility();
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [syncVisibility]);
+  const rafScrollIdRef = useRef<number | null>(null);
 
   const cancelGlide = useCallback(() => {
-    if (glideRafRef.current !== null) {
-      cancelAnimationFrame(glideRafRef.current);
-      glideRafRef.current = null;
+    if (rafScrollIdRef.current !== null) {
+      cancelAnimationFrame(rafScrollIdRef.current);
+      rafScrollIdRef.current = null;
     }
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const stopOnUserInput = () => cancelGlide();
+    let ticking = false;
+    const syncVisibility = () => {
+      ticking = false;
+      const btn = buttonRef.current;
+      if (!btn) return;
+      const nextVisible = !hasOpenModalOrSheet && (window.scrollY || 0) > 220;
+      if (nextVisible !== wasVisibleRef.current) {
+        wasVisibleRef.current = nextVisible;
+        btn.dataset.visible = nextVisible ? 'true' : 'false';
+      }
+    };
 
-    window.addEventListener('wheel', stopOnUserInput, { passive: true });
-    window.addEventListener('touchstart', stopOnUserInput, { passive: true });
+    syncVisibility();
 
+    const onScroll = () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(syncVisibility);
+      }
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('wheel', cancelGlide, { passive: true });
+    window.addEventListener('touchstart', cancelGlide, { passive: true });
     return () => {
-      window.removeEventListener('wheel', stopOnUserInput);
-      window.removeEventListener('touchstart', stopOnUserInput);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('wheel', cancelGlide);
+      window.removeEventListener('touchstart', cancelGlide);
       cancelGlide();
     };
-  }, [cancelGlide]);
+  }, [hasOpenModalOrSheet, cancelGlide]);
 
-  const rocketScrollToTop = useCallback(() => {
-    if (typeof window === 'undefined') return;
-
+  const handleScrollToTop = useCallback(() => {
+    cancelGlide();
     triggerHaptic('light');
     onBeforeScrollTop?.();
-    cancelGlide();
 
-    wasVisibleRef.current = false;
     if (buttonRef.current) {
+      wasVisibleRef.current = false;
       buttonRef.current.dataset.visible = 'false';
     }
 
-    const prefersReducedMotion =
+    const currentY = window.scrollY || 0;
+    const prefersReduced =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (prefersReducedMotion || window.scrollY <= INSTANT_TOP_THRESHOLD_PX) {
+    if (prefersReduced || currentY <= 80) {
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       return;
     }
 
-    if (window.scrollY > WARP_THRESHOLD_PX) {
-      window.scrollTo({ top: WARP_START_PX, behavior: 'instant' as ScrollBehavior });
+    const startY = currentY > 800 ? 600 : currentY;
+    if (currentY > 800) {
+      window.scrollTo({ top: 600, behavior: 'instant' as ScrollBehavior });
     }
 
-    const startY = Math.min(window.scrollY, WARP_START_PX);
+    const durationMs = 135;
     const startTime = performance.now();
 
     const step = (now: number) => {
-      const t = Math.min(1, (now - startTime) / GLIDE_DURATION_MS);
+      const t = Math.min(1, (now - startTime) / durationMs);
       const eased = 1 - Math.pow(1 - t, 3);
-      window.scrollTo({
-        top: Math.round(startY * (1 - eased)),
-        behavior: 'instant' as ScrollBehavior,
-      });
-
-      if (t < 1) {
-        glideRafRef.current = requestAnimationFrame(step);
+      const nextY = Math.round(startY * (1 - eased));
+      window.scrollTo({ top: nextY, behavior: 'instant' as ScrollBehavior });
+      if (t < 1 && nextY > 0) {
+        rafScrollIdRef.current = requestAnimationFrame(step);
       } else {
-        glideRafRef.current = null;
         window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        rafScrollIdRef.current = null;
       }
     };
 
-    glideRafRef.current = requestAnimationFrame(step);
+    rafScrollIdRef.current = requestAnimationFrame(step);
   }, [cancelGlide, onBeforeScrollTop]);
 
-  const horizontalClass = isSplitOpen
-    ? 'hidden lg:inline-flex right-3.5 sm:right-5 lg:right-[calc(40%+1.25rem)]'
-    : 'inline-flex right-3.5 sm:right-5';
+  const rightClass = isSplitOpen
+    ? 'right-3.5 sm:right-5 lg:right-[calc(40%+1.25rem)]'
+    : 'right-3.5 sm:right-5';
 
-  const verticalClass = hasActiveAudioBar
+  const bottomClass = hasActiveAudioBar
     ? 'bottom-[calc(8.75rem+env(safe-area-inset-bottom,0px))] md:bottom-24'
     : 'bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] md:bottom-6';
 
@@ -141,10 +116,10 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
       ref={buttonRef}
       type="button"
       data-visible="false"
-      onClick={rocketScrollToTop}
+      onClick={handleScrollToTop}
       aria-label="Scroll to top"
-      title="Back to top"
-      className={`wire-scroll-top-fab fixed z-30 items-center justify-center w-9 h-9 sm:w-9.5 sm:h-9.5 rounded-full bg-[var(--bg-elevated)] hover:bg-[var(--accent-primary)] text-[var(--text-primary)] hover:text-[var(--accent-primary-fg)] border border-[var(--border-strong)] hover:border-transparent cursor-pointer active:scale-95 ${horizontalClass} ${verticalClass}`}
+      title="Jump to top"
+      className={`wire-scroll-top-fab fixed z-30 ${rightClass} ${bottomClass} w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[var(--bg-elevated)] hover:bg-[var(--accent-primary)] text-[var(--text-primary)] hover:text-[var(--accent-primary-fg)] border border-[var(--border-strong)] hover:border-transparent flex items-center justify-center cursor-pointer`}
       style={{ boxShadow: 'var(--shadow-elevated)' }}
     >
       <ArrowUp className="w-4 h-4 stroke-[2.5]" />

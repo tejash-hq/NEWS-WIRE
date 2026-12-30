@@ -37,7 +37,8 @@ export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const MAX_RIVER_ITEMS = 8000;
 export const FAST_ITEMS_PER_FEED = 150;
 export const GENERAL_ITEMS_PER_FEED = 150;
-export const FEED_CHUNK_SIZE = 70;
+export const FEED_CHUNK_SIZE = 32;
+const INITIAL_SNAPSHOT_CAP = 1800;
 export const FEED_TIMEOUT_MS = 3800;
 const MAX_FEED_BYTES = 2 * 1024 * 1024; // 2 MB cap on fetched XML payloads
 const FAST_TIER_TTL_MS = 35 * 1000;
@@ -1241,11 +1242,17 @@ async function fetchSingleFeedConfig(
   forceRefresh: boolean,
   nowMs = Date.now(),
   recoveryWindow: '6h' | '12h' = '6h',
-  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
+  options?: {
+    fastOnly?: boolean;
+    skipDomainRecovery?: boolean;
+    timeoutCapMs?: number;
+    chunkSize?: number;
+    bypassTtl?: boolean;
+  }
 ): Promise<NewsItem[]> {
   const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier);
   const cached = feedMemoryCache.get(feedConfig.id);
-  if (!forceRefresh && cached && nowMs - cached.fetchedAt < ttlMs) {
+  if (!forceRefresh && !options?.bypassTtl && cached && nowMs - cached.fetchedAt < ttlMs) {
     return cached.items.filter((item) => isEnglishOnlyItem(item));
   }
 
@@ -1495,7 +1502,13 @@ async function fetchSingleFeedConfig(
 
 async function executeGoogleAndFreeNewsSync(
   forceRefresh: boolean,
-  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
+  options?: {
+    fastOnly?: boolean;
+    skipDomainRecovery?: boolean;
+    timeoutCapMs?: number;
+    chunkSize?: number;
+    bypassTtl?: boolean;
+  }
 ): Promise<number> {
   const nowMs = Date.now();
   if (forceRefresh) {
@@ -1605,7 +1618,13 @@ export async function healStaleAndErrorFeeds() {
 
 export function fetchGoogleAndFreeNews(
   forceRefresh = false,
-  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
+  options?: {
+    fastOnly?: boolean;
+    skipDomainRecovery?: boolean;
+    timeoutCapMs?: number;
+    chunkSize?: number;
+    bypassTtl?: boolean;
+  }
 ): Promise<number> {
   if (activeSyncPromise) {
     return activeSyncPromise;
@@ -1630,8 +1649,8 @@ export async function runTurboWakeBlitz(): Promise<number> {
   activeBlitzPromise = executeGoogleAndFreeNewsSync(false, {
     fastOnly: true,
     skipDomainRecovery: true,
-    timeoutCapMs: 1650,
-    chunkSize: 95,
+    timeoutCapMs: 1800,
+    chunkSize: 32,
   }).finally(() => {
     activeBlitzPromise = null;
   });
@@ -1646,31 +1665,18 @@ export async function getRiverPayload(
   const now = Date.now();
 
   if (!hasLiveRssLoaded) {
-    // On Vercel cold boot, sweep fast-tier + custom feeds in a single capped wave for sub-4s startup
-    await fetchGoogleAndFreeNews(
-      false,
-      IS_VERCEL
-        ? { fastOnly: true, skipDomainRecovery: true, timeoutCapMs: 2200, chunkSize: 95 }
-        : undefined
-    ).catch(() => {});
+    await fetchGoogleAndFreeNews(false, {
+      fastOnly: true,
+      skipDomainRecovery: true,
+      timeoutCapMs: 2000,
+      chunkSize: 32,
+    }).catch(() => {});
   } else if (isWake) {
-    if (wakeStage === 'instant') {
-      if (!IS_VERCEL && now - lastSyncCompletedMs > 20 * 1000) {
-        void runTurboWakeBlitz().catch(() => {});
-      }
-    } else if (now - lastSyncCompletedMs > 18 * 1000) {
+    if (wakeStage === 'blitz' && now - lastSyncCompletedMs > 30 * 1000) {
       await runTurboWakeBlitz().catch(() => {});
     }
-  } else if (now - lastSyncCompletedMs > STALE_TRIGGER_MS && !activeSyncPromise) {
-    if (IS_VERCEL) {
-      // Never fire-and-forget on Vercel (CPU freezes after res.end).
-      // Vercel CDN serves cached response in 0ms via stale-while-revalidate while awaiting this synchronously when > 45s stale.
-      if (now - lastSyncCompletedMs > 45 * 1000) {
-        await fetchGoogleAndFreeNews(false, { timeoutCapMs: 3200 }).catch(() => {});
-      }
-    } else {
-      fetchGoogleAndFreeNews(false).catch(() => {});
-    }
+  } else if (!IS_VERCEL && now - lastSyncCompletedMs > STALE_TRIGGER_MS && !activeSyncPromise) {
+    fetchGoogleAndFreeNews(false).catch(() => {});
   }
 
   const englishItems = riverItems.filter((item) => isEnglishOnlyItem(item));
@@ -1680,7 +1686,7 @@ export async function getRiverPayload(
         const pubMs = new Date(item.publishedAt).getTime();
         return !Number.isNaN(pubMs) && pubMs > sinceMs;
       })
-    : englishItems;
+    : englishItems.slice(0, INITIAL_SNAPSHOT_CAP);
 
   return {
     success: true,

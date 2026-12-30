@@ -1,4 +1,4 @@
-const CACHE_NAME = 'live-wire-shell-v1';
+const CACHE_NAME = 'live-wire-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -46,7 +46,7 @@ self.addEventListener('fetch', (event) => {
   // Network-first with offline fallback to cached '/' shell for navigation requests
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const copy = response.clone();

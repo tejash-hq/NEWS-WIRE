@@ -254,10 +254,14 @@ app.post('/api/news/heal-stale', async (_req, res) => {
 });
 
 // Force trigger live RSS & Google News refresh (shares activeSyncPromise lock)
-app.post('/api/news/sync-google-news', async (req, res) => {
+app.post('/api/news/sync-google-news', async (_req, res) => {
   try {
-    const force = req.body?.force !== false;
-    await fetchGoogleAndFreeNews(force);
+    await fetchGoogleAndFreeNews(false, {
+      bypassTtl: true,
+      skipDomainRecovery: true,
+      timeoutCapMs: 2200,
+      chunkSize: 35,
+    });
     res.json({
       success: true,
       message: 'Synced live RSS & Google News feeds successfully.',

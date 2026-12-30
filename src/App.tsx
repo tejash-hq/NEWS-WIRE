@@ -548,6 +548,7 @@ export default function App() {
     wakeMode: 'instant' | 'blitz';
     overlapMs: number;
   } | null>(null);
+  const mountedAtRef = useRef<number>(Date.now());
   const fetchRiverSnapshotRef = useRef<
     (
       respectScrollNotice?: boolean,
@@ -1536,6 +1537,7 @@ export default function App() {
     const handleResumeWake = () => {
       if (!isAutoStreaming) return;
       const now = Date.now();
+      if (now - mountedAtRef.current < 5000) return;
       if (now - lastWakeRefreshAtRef.current < 4000) return;
 
       const awayMs = now - lastActiveAtRef.current;
@@ -1553,9 +1555,8 @@ export default function App() {
         // Quick tab peek: <150ms instant warm-memory delta pull
         void fetchRiverSnapshot(true, true, 'instant', 60 * 1000);
       } else {
-        // 2-Stage Rocket Wake: instant warm delta paint + parallel fast-tier upstream blitz
-        void fetchRiverSnapshot(true, true, 'instant', 5 * 60 * 1000);
-        void fetchRiverSnapshot(true, awayMs < 30 * 60 * 1000, 'blitz', 10 * 60 * 1000);
+        // Single clean cache-bypassed wake pull (no competing dual requests)
+        void fetchRiverSnapshot(true, awayMs < 30 * 60 * 1000, 'blitz', 5 * 60 * 1000);
         if (awayMs >= 2 * 60 * 1000 && customFeedsRef.current.some((f) => f.enabled)) {
           void syncCustomFeedsWithServer(customFeedsRef.current, false);
         }
