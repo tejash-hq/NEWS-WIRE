@@ -21,6 +21,7 @@ import { ArticleReaderModal } from './components/ArticleReaderModal';
 import { WireDigestModal } from './components/WireDigestModal';
 import { BookmarksModal } from './components/BookmarksModal';
 import { AudioPlayerGlobal } from './components/AudioPlayerGlobal';
+import { ScrollToTopFab } from './components/ScrollToTopFab';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { INITIAL_NEWS_RIVER, isMockNewsItem } from './data/mockNewsRiver';
 import {
@@ -339,8 +340,36 @@ export default function App() {
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState<boolean>(() =>
     Boolean(filters.searchQuery.trim())
   );
-  const [isHeaderAutoHidden, setIsHeaderAutoHidden] = useState<boolean>(false);
+  const stickyShellRef = useRef<HTMLDivElement | null>(null);
+  const headerOffsetRef = useRef<number>(0);
+  const snapTimerRef = useRef<number | null>(null);
   const lastScrollYRef = useRef<number>(0);
+
+  const revealStickyHeaderNow = useCallback(() => {
+    const shell = stickyShellRef.current;
+    headerOffsetRef.current = 0;
+    if (!shell) return;
+    shell.dataset.snapping = 'true';
+    shell.style.transform = 'translate3d(0, 0, 0)';
+    if (snapTimerRef.current !== null) {
+      window.clearTimeout(snapTimerRef.current);
+    }
+    snapTimerRef.current = window.setTimeout(() => {
+      snapTimerRef.current = null;
+      if (stickyShellRef.current) {
+        stickyShellRef.current.dataset.snapping = 'false';
+      }
+    }, 200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (snapTimerRef.current !== null) {
+        window.clearTimeout(snapTimerRef.current);
+        snapTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (filters.searchQuery.trim()) {
@@ -2124,49 +2153,101 @@ export default function App() {
 
   const isSplitOpen = Boolean(selectedStory);
 
-  // Auto-collapse sticky header chrome on scroll down on phones (<768px) using rAF + passive listener
+  // 1:1 scroll-coupled sticky header physics on phones (<768px) with zero blank gap
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let ticking = false;
+
+    const resetIfForcedVisible = () => {
+      const hasOpenOverlay =
+        isSourceStatusOpen || isDigestOpen || isBookmarksOpen || isSplitOpen;
+      const isSearchFocused =
+        document.activeElement === searchInputRef.current;
+      const y = Math.max(0, window.scrollY || 0);
+
+      if (window.innerWidth >= 768) {
+        const shell = stickyShellRef.current;
+        headerOffsetRef.current = 0;
+        if (shell) {
+          shell.dataset.snapping = 'false';
+          shell.style.transform = 'translate3d(0, 0, 0)';
+        }
+        return true;
+      }
+
+      if (hasOpenOverlay || isSearchFocused || isMobileSearchOpen || y <= 4) {
+        if (headerOffsetRef.current !== 0) {
+          revealStickyHeaderNow();
+        } else if (stickyShellRef.current) {
+          stickyShellRef.current.style.transform = 'translate3d(0, 0, 0)';
+        }
+        return true;
+      }
+      return false;
+    };
+
+    resetIfForcedVisible();
 
     const handleScroll = () => {
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(() => {
         ticking = false;
-        if (window.innerWidth >= 768) {
-          setIsHeaderAutoHidden(false);
-          return;
-        }
-        const y = window.scrollY || 0;
+        const shell = stickyShellRef.current;
+        if (!shell) return;
+
+        const y = Math.max(0, window.scrollY || 0);
         const delta = y - lastScrollYRef.current;
         lastScrollYRef.current = y;
 
-        const hasOpenOverlay =
-          isSourceStatusOpen || isDigestOpen || isBookmarksOpen || isSplitOpen;
-        const isSearchFocused =
-          document.activeElement === searchInputRef.current;
+        if (resetIfForcedVisible()) return;
+        if (Math.abs(delta) < 0.5) return;
 
-        if (hasOpenOverlay || isSearchFocused || y < 48) {
-          setIsHeaderAutoHidden(false);
-        } else if (delta > 10 && y > 88) {
-          setIsHeaderAutoHidden(true);
-        } else if (delta < -12) {
-          setIsHeaderAutoHidden(false);
-        }
+        const maxHidePx = shell.offsetHeight || 56;
+        const rawOffset = Math.min(maxHidePx, Math.max(0, headerOffsetRef.current + delta));
+        const nextOffset = Math.min(rawOffset, y);
+        headerOffsetRef.current = nextOffset;
+        shell.dataset.snapping = 'false';
+        shell.style.transform = `translate3d(0, -${nextOffset}px, 0)`;
       });
     };
 
+    const handleResize = () => {
+      if (window.innerWidth >= 768) {
+        const shell = stickyShellRef.current;
+        headerOffsetRef.current = 0;
+        if (shell) {
+          shell.dataset.snapping = 'false';
+          shell.style.transform = 'translate3d(0, 0, 0)';
+        }
+      } else {
+        lastScrollYRef.current = Math.max(0, window.scrollY || 0);
+        resetIfForcedVisible();
+      }
+    };
+
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [isSourceStatusOpen, isDigestOpen, isBookmarksOpen, isSplitOpen]);
+    window.addEventListener('resize', handleResize, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [
+    isSourceStatusOpen,
+    isDigestOpen,
+    isBookmarksOpen,
+    isSplitOpen,
+    isMobileSearchOpen,
+    revealStickyHeaderNow,
+  ]);
 
   return (
     <div className="min-h-screen w-full max-w-full font-body flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] theme-surface">
       {/* Unified Sticky Top Stack: 34px Market Ticker (hidden on phones by default) + Broadcast Header */}
       <div
+        ref={stickyShellRef}
         className="mobile-sticky-shell sticky top-0 z-40 w-full max-w-full bg-[var(--bg-canvas)] pwa-safe-top"
-        data-hidden={isHeaderAutoHidden ? 'true' : 'false'}
+        data-snapping="false"
       >
         <MarketTickerBar
           activeTickerSymbol={filters.tickerSymbol}
@@ -2366,6 +2447,7 @@ export default function App() {
             newWireAlertCount={newWireAlertCount}
             onJumpToNewWires={() => {
               setNewWireAlertCount(0);
+              revealStickyHeaderNow();
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             sessionDividerTs={sessionDividerTs}
@@ -2379,6 +2461,17 @@ export default function App() {
           />
         </main>
       </div>
+
+      {/* 120 FPS Floating Scroll-to-Top Arrow with SVG Progress Ring */}
+      <ScrollToTopFab
+        isSplitOpen={isSplitOpen}
+        hasActiveAudioBar={Boolean(playingAudioItem)}
+        hasOpenModalOrSheet={Boolean(isDigestOpen || isBookmarksOpen || isSourceStatusOpen)}
+        onBeforeScrollTop={() => {
+          setNewWireAlertCount(0);
+          revealStickyHeaderNow();
+        }}
+      />
 
       {/* Global Voice Reader Bar */}
       <AudioPlayerGlobal
@@ -2470,13 +2563,13 @@ export default function App() {
         onTapWire={() => {
           setIsDigestOpen(false);
           setIsBookmarksOpen(false);
-          setIsHeaderAutoHidden(false);
+          revealStickyHeaderNow();
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onTapSearch={() => {
           setIsDigestOpen(false);
           setIsBookmarksOpen(false);
-          setIsHeaderAutoHidden(false);
+          revealStickyHeaderNow();
           setIsMobileSearchOpen(true);
           window.scrollTo({ top: 0, behavior: 'smooth' });
           setTimeout(() => {

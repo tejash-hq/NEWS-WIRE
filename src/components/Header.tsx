@@ -1443,13 +1443,17 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Tier 2: Brand Wordmark, Wire Search & Primary Desk Actions */}
       <div className="max-w-[1840px] mx-auto px-3 sm:px-4 py-0 md:py-2.5 flex flex-col md:flex-row items-center justify-between gap-0 md:gap-2.5">
-        {/* Mobile Single-Row 48px Bar (< md); Desktop Logo */}
-        <div className="flex items-center justify-between w-full md:w-auto h-12 md:h-auto shrink-0 gap-2">
-          <LiveWireLogo size="sm" isLive={isAutoStreaming} className="md:hidden" />
-          <LiveWireLogo size="md" isLive={isAutoStreaming} className="hidden md:inline-flex" />
+        {/* Desktop Logo (md+) */}
+        <div className="hidden md:flex shrink-0">
+          <LiveWireLogo size="md" isLive={isAutoStreaming} />
+        </div>
+
+        {/* Mobile Single-Row Bar (< md): ONE compact logo + action controls */}
+        <div className="flex md:hidden items-center justify-between w-full gap-1.5 h-11 shrink-0">
+          <LiveWireLogo size="sm" isLive={isAutoStreaming} />
 
           {/* Mobile-only Compact Controls: Search Toggle, 4-Way Density, Theme Wipe & Settings Sheet */}
-          <div className="md:hidden flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => {

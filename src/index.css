@@ -544,14 +544,33 @@ html.theme-wiping .mobile-sticky-shell {
 
 .mobile-sticky-shell {
   transform: translate3d(0, 0, 0);
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
+  backface-visibility: hidden;
 }
 
-@media (max-width: 767px) {
-  .mobile-sticky-shell[data-hidden="true"] {
-    transform: translate3d(0, -100%, 0);
-  }
+.mobile-sticky-shell[data-snapping="true"] {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wire-scroll-top-fab {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.wire-scroll-top-fab[data-visible="false"] {
+  opacity: 0;
+  transform: translate3d(0, 10px, 0) scale(0.92);
+  pointer-events: none;
+}
+
+.wire-scroll-top-fab[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -569,7 +588,8 @@ html.theme-wiping .mobile-sticky-shell {
   .spike-bar-collapse,
   .spike-bar-inner,
   #topic-spike-bar .spike-pill,
-  .mobile-sticky-shell {
+  .mobile-sticky-shell,
+  .wire-scroll-top-fab {
     transition: none !important;
     transform: none !important;
   }
