@@ -10,8 +10,8 @@ import { formatISTTime } from '../lib/timeUtils';
 import { isEnglishOnlyItem } from '../lib/storyIntelligence';
 import { getTickerMeta } from '../lib/tickerIntelligence';
 
-const INITIAL_RENDER_LIMIT = 100;
-const LOAD_MORE_STEP = 100;
+const INITIAL_RENDER_LIMIT = 140;
+const LOAD_MORE_STEP = 140;
 
 interface NewsRiverListProps {
   items: NewsItem[];
@@ -99,7 +99,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
           setRenderLimit((prev) => Math.min(visibleItems.length, prev + LOAD_MORE_STEP));
         }
       },
-      { rootMargin: '300px 0px' }
+      { rootMargin: '2200px 0px' }
     );
 
     observer.observe(sentinel);
@@ -425,7 +425,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
 
       {/* Progressive Windowing Sentinel & Manual Load More Control */}
       {density !== 'terminal_wall' && hasMoreItems && (
-        <div ref={sentinelRef} className="pt-3 pb-4 flex flex-col items-center justify-center gap-2">
+        <div ref={sentinelRef} className="py-1.5 flex flex-col items-center justify-center gap-2">
           <button
             onClick={() =>
               setRenderLimit((prev) => Math.min(visibleItems.length, prev + LOAD_MORE_STEP))

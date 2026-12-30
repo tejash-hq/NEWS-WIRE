@@ -331,7 +331,6 @@
 
 @layer base {
   html {
-    scroll-behavior: smooth;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     overflow-x: clip;
@@ -405,7 +404,13 @@
 /* 120 FPS rendering containment helpers (zero backdrop-filter on scrolling rows) */
 .wire-row-opt {
   content-visibility: auto;
-  contain-intrinsic-size: 92px;
+  contain-intrinsic-size: auto 92px;
+  contain: layout style paint;
+}
+
+.wire-ticker-row-opt {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 38px;
   contain: layout style paint;
 }
 

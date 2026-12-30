@@ -69,7 +69,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
     return (
       <div
         onClick={() => onOpenStory(item)}
-        className={`wire-row-opt group border-b border-[var(--border-subtle)] px-3 py-2 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 text-xs ${
+        className={`wire-ticker-row-opt group border-b border-[var(--border-subtle)] px-3 py-2 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 text-xs ${
           isSelected
             ? 'bg-[var(--bg-hover)]'
             : isFocused

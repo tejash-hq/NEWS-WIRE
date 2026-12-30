@@ -9,14 +9,11 @@ interface ScrollToTopFabProps {
   onBeforeScrollTop?: () => void;
 }
 
-const RING_SIZE = 40;
-const RING_STROKE = 1.75;
-const RING_RADIUS = (RING_SIZE - RING_STROKE * 2) / 2;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-const SHOW_AFTER_PX = 260;
-const WARP_THRESHOLD_PX = 2200;
-const WARP_START_PX = 1400;
-const GLIDE_DURATION_MS = 240;
+const SHOW_AFTER_PX = 220;
+const INSTANT_TOP_THRESHOLD_PX = 80;
+const WARP_THRESHOLD_PX = 850;
+const WARP_START_PX = 650;
+const GLIDE_DURATION_MS = 140;
 
 export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
   isSplitOpen,
@@ -25,55 +22,43 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
   onBeforeScrollTop,
 }) => {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const progressCircleRef = useRef<SVGCircleElement | null>(null);
+  const wasVisibleRef = useRef<boolean>(false);
   const overlayOpenRef = useRef<boolean>(hasOpenModalOrSheet);
   const glideRafRef = useRef<number | null>(null);
 
   overlayOpenRef.current = hasOpenModalOrSheet;
 
-  const updateFabDom = useCallback(() => {
+  const syncVisibility = useCallback(() => {
     const btn = buttonRef.current;
     if (!btn || typeof window === 'undefined') return;
-
-    const y = Math.max(0, window.scrollY || 0);
-    const shouldShow = y > SHOW_AFTER_PX && !overlayOpenRef.current;
-    btn.dataset.visible = shouldShow ? 'true' : 'false';
-
-    const circle = progressCircleRef.current;
-    if (circle) {
-      const docEl = document.documentElement;
-      const maxScroll = Math.max(1, docEl.scrollHeight - window.innerHeight);
-      const progress = Math.min(1, Math.max(0, y / maxScroll));
-      circle.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - progress));
+    const nextVisible = window.scrollY > SHOW_AFTER_PX && !overlayOpenRef.current;
+    if (nextVisible !== wasVisibleRef.current) {
+      wasVisibleRef.current = nextVisible;
+      btn.dataset.visible = nextVisible ? 'true' : 'false';
     }
   }, []);
 
   useEffect(() => {
-    updateFabDom();
-  }, [hasOpenModalOrSheet, updateFabDom]);
+    syncVisibility();
+  }, [hasOpenModalOrSheet, syncVisibility]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let ticking = false;
 
-    const scheduleUpdate = () => {
+    const handleScroll = () => {
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(() => {
         ticking = false;
-        updateFabDom();
+        syncVisibility();
       });
     };
 
-    scheduleUpdate();
-    window.addEventListener('scroll', scheduleUpdate, { passive: true });
-    window.addEventListener('resize', scheduleUpdate, { passive: true });
-
-    return () => {
-      window.removeEventListener('scroll', scheduleUpdate);
-      window.removeEventListener('resize', scheduleUpdate);
-    };
-  }, [updateFabDom]);
+    syncVisibility();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [syncVisibility]);
 
   const cancelGlide = useCallback(() => {
     if (glideRafRef.current !== null) {
@@ -88,12 +73,10 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
 
     window.addEventListener('wheel', stopOnUserInput, { passive: true });
     window.addEventListener('touchstart', stopOnUserInput, { passive: true });
-    window.addEventListener('keydown', stopOnUserInput, { passive: true });
 
     return () => {
       window.removeEventListener('wheel', stopOnUserInput);
       window.removeEventListener('touchstart', stopOnUserInput);
-      window.removeEventListener('keydown', stopOnUserInput);
       cancelGlide();
     };
   }, [cancelGlide]);
@@ -105,51 +88,48 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
     onBeforeScrollTop?.();
     cancelGlide();
 
+    wasVisibleRef.current = false;
+    if (buttonRef.current) {
+      buttonRef.current.dataset.visible = 'false';
+    }
+
     const prefersReducedMotion =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (prefersReducedMotion) {
-      window.scrollTo(0, 0);
-      updateFabDom();
+    if (prefersReducedMotion || window.scrollY <= INSTANT_TOP_THRESHOLD_PX) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       return;
     }
 
-    let startY = Math.max(0, window.scrollY || 0);
-    if (startY <= 1) {
-      window.scrollTo(0, 0);
-      updateFabDom();
-      return;
+    if (window.scrollY > WARP_THRESHOLD_PX) {
+      window.scrollTo({ top: WARP_START_PX, behavior: 'instant' as ScrollBehavior });
     }
 
-    // Smart Long-River Warp: skip thousands of off-screen rows cleanly before gliding to 0
-    if (startY > WARP_THRESHOLD_PX) {
-      window.scrollTo(0, WARP_START_PX);
-      startY = WARP_START_PX;
-    }
-
+    const startY = Math.min(window.scrollY, WARP_START_PX);
     const startTime = performance.now();
+
     const step = (now: number) => {
-      const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / GLIDE_DURATION_MS);
-      const eased = 1 - Math.pow(1 - t, 4);
-      const nextY = Math.round(startY * (1 - eased));
-      window.scrollTo(0, nextY);
+      const t = Math.min(1, (now - startTime) / GLIDE_DURATION_MS);
+      const eased = 1 - Math.pow(1 - t, 3);
+      window.scrollTo({
+        top: Math.round(startY * (1 - eased)),
+        behavior: 'instant' as ScrollBehavior,
+      });
 
       if (t < 1) {
         glideRafRef.current = requestAnimationFrame(step);
       } else {
         glideRafRef.current = null;
-        window.scrollTo(0, 0);
-        updateFabDom();
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
       }
     };
 
     glideRafRef.current = requestAnimationFrame(step);
-  }, [cancelGlide, onBeforeScrollTop, updateFabDom]);
+  }, [cancelGlide, onBeforeScrollTop]);
 
   const horizontalClass = isSplitOpen
-    ? 'hidden lg:inline-flex lg:right-[calc(40%+1.25rem)]'
+    ? 'hidden lg:inline-flex right-3.5 sm:right-5 lg:right-[calc(40%+1.25rem)]'
     : 'inline-flex right-3.5 sm:right-5';
 
   const verticalClass = hasActiveAudioBar
@@ -164,28 +144,10 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
       onClick={rocketScrollToTop}
       aria-label="Scroll to top"
       title="Back to top"
-      className={`wire-scroll-top-fab fixed z-30 items-center justify-center w-[38px] h-[38px] sm:w-10 sm:h-10 rounded-full bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] hover:text-[var(--accent-primary)] border border-[var(--border-strong)] cursor-pointer active:scale-95 ${horizontalClass} ${verticalClass}`}
+      className={`wire-scroll-top-fab fixed z-30 items-center justify-center w-9 h-9 sm:w-9.5 sm:h-9.5 rounded-full bg-[var(--bg-elevated)] hover:bg-[var(--accent-primary)] text-[var(--text-primary)] hover:text-[var(--accent-primary-fg)] border border-[var(--border-strong)] hover:border-transparent cursor-pointer active:scale-95 ${horizontalClass} ${verticalClass}`}
       style={{ boxShadow: 'var(--shadow-elevated)' }}
     >
-      <svg
-        className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
-        viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-        aria-hidden="true"
-      >
-        <circle
-          ref={progressCircleRef}
-          cx={RING_SIZE / 2}
-          cy={RING_SIZE / 2}
-          r={RING_RADIUS}
-          fill="none"
-          stroke="var(--accent-primary)"
-          strokeWidth={RING_STROKE}
-          strokeLinecap="round"
-          strokeDasharray={RING_CIRCUMFERENCE}
-          strokeDashoffset={RING_CIRCUMFERENCE}
-        />
-      </svg>
-      <ArrowUp className="relative w-4 h-4 stroke-[2.4]" />
+      <ArrowUp className="w-4 h-4 stroke-[2.5]" />
     </button>
   );
 };
