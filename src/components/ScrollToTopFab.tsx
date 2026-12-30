@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import { ArrowUp } from 'lucide-react';
 import { triggerHaptic } from '../lib/haptics';
+import { rocketScrollToTop } from '../lib/scrollUtils';
 
 interface ScrollToTopFabProps {
   isSplitOpen: boolean;
@@ -17,12 +18,12 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
 }) => {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const wasVisibleRef = useRef<boolean>(false);
-  const rafScrollIdRef = useRef<number | null>(null);
+  const cancelGlideRef = useRef<(() => void) | null>(null);
 
   const cancelGlide = useCallback(() => {
-    if (rafScrollIdRef.current !== null) {
-      cancelAnimationFrame(rafScrollIdRef.current);
-      rafScrollIdRef.current = null;
+    if (cancelGlideRef.current) {
+      cancelGlideRef.current();
+      cancelGlideRef.current = null;
     }
   }, []);
 
@@ -49,12 +50,8 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
     };
 
     window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('wheel', cancelGlide, { passive: true });
-    window.addEventListener('touchstart', cancelGlide, { passive: true });
     return () => {
       window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('wheel', cancelGlide);
-      window.removeEventListener('touchstart', cancelGlide);
       cancelGlide();
     };
   }, [hasOpenModalOrSheet, cancelGlide]);
@@ -69,38 +66,9 @@ export const ScrollToTopFab: React.FC<ScrollToTopFabProps> = ({
       buttonRef.current.dataset.visible = 'false';
     }
 
-    const currentY = window.scrollY || 0;
-    const prefersReduced =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    if (prefersReduced || currentY <= 80) {
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-      return;
-    }
-
-    const startY = currentY > 800 ? 600 : currentY;
-    if (currentY > 800) {
-      window.scrollTo({ top: 600, behavior: 'instant' as ScrollBehavior });
-    }
-
-    const durationMs = 135;
-    const startTime = performance.now();
-
-    const step = (now: number) => {
-      const t = Math.min(1, (now - startTime) / durationMs);
-      const eased = 1 - Math.pow(1 - t, 3);
-      const nextY = Math.round(startY * (1 - eased));
-      window.scrollTo({ top: nextY, behavior: 'instant' as ScrollBehavior });
-      if (t < 1 && nextY > 0) {
-        rafScrollIdRef.current = requestAnimationFrame(step);
-      } else {
-        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-        rafScrollIdRef.current = null;
-      }
-    };
-
-    rafScrollIdRef.current = requestAnimationFrame(step);
+    rocketScrollToTop((cancelFn) => {
+      cancelGlideRef.current = cancelFn;
+    });
   }, [cancelGlide, onBeforeScrollTop]);
 
   const rightClass = isSplitOpen

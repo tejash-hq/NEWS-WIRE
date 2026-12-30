@@ -39,9 +39,16 @@ import {
   computeTopicVelocitySpikes,
   rankRiverByPriority,
   recordUserStoryAffinity,
+  TopicSpikeEntry,
 } from './lib/wireQuantEngine';
 import { speechController } from './lib/speechController';
 import { triggerHaptic } from './lib/haptics';
+import { rocketScrollToTop } from './lib/scrollUtils';
+import { loadRiverFromIndexedDb, saveRiverToIndexedDb } from './lib/riverIndexedDb';
+import type {
+  WireIntelWorkerRequest,
+  WireIntelWorkerResponse,
+} from './workers/wireIntel.worker';
 import {
   loadThemePrefs,
   applyThemeToDom,
@@ -688,11 +695,26 @@ export default function App() {
     latestPublishedMsRef.current = maxTs;
   }, [items]);
 
-  // Persist compact top-120 river snapshot for 0ms startup on next visit
+  // Hydrate up to 2,500 cached dispatches asynchronously from IndexedDB without blocking 0ms first paint
+  useEffect(() => {
+    let cancelled = false;
+    void loadRiverFromIndexedDb().then((idbItems) => {
+      if (cancelled || idbItems.length === 0) return;
+      React.startTransition(() => {
+        setItems((prev) => mergeRiverDispatches(prev, idbItems).merged);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist top-250 snapshot to localStorage (0ms cold paint) + top-2500 asynchronously to IndexedDB
   useEffect(() => {
     const timer = setTimeout(() => {
       persistRiverCache(items);
-    }, 800);
+      void saveRiverToIndexedDb(items);
+    }, 1200);
     return () => clearTimeout(timer);
   }, [items]);
 
@@ -1700,17 +1722,97 @@ export default function App() {
     };
   }, [fetchRiverSnapshot, syncCustomFeedsWithServer]);
 
-  // 1. Chronological Intelligence Pipelines (Both Clustered & 100% Unbundled Raw Wire)
-  const rawProcessedRiver = useMemo(() => {
-    return processNewsRiver(items, watchlistKeywords, mutedSources, { skipClustering: true });
-  }, [items, watchlistKeywords, mutedSources]);
+  // 1. Chronological Intelligence Pipelines (Off-main-thread Web Worker with sync fallback)
+  const intelWorkerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef<number>(0);
+  const [isWorkerReady, setIsWorkerReady] = useState<boolean>(false);
+  const [workerResult, setWorkerResult] = useState<{
+    rawRiver: NewsItem[];
+    clusteredRiver: NewsItem[];
+    topicSpikes: TopicSpikeEntry[];
+  } | null>(null);
 
-  const clusteredRiver = useMemo(() => {
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined') return;
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(new URL('./workers/wireIntel.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      intelWorkerRef.current = worker;
+      setIsWorkerReady(true);
+
+      worker.onmessage = (event: MessageEvent<WireIntelWorkerResponse>) => {
+        const data = event.data;
+        if (!data || data.requestId !== workerReqIdRef.current) return;
+        React.startTransition(() => {
+          setWorkerResult({
+            rawRiver: data.rawRiver,
+            clusteredRiver: data.clusteredRiver,
+            topicSpikes: data.topicSpikes,
+          });
+        });
+      };
+
+      worker.onerror = () => {
+        setIsWorkerReady(false);
+      };
+    } catch {
+      setIsWorkerReady(false);
+    }
+
+    return () => {
+      if (worker) {
+        worker.terminate();
+      }
+      intelWorkerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const worker = intelWorkerRef.current;
+    if (!isWorkerReady || !worker) return;
+    const requestId = ++workerReqIdRef.current;
+    const payload: WireIntelWorkerRequest = {
+      requestId,
+      items,
+      watchlistKeywords,
+      mutedSources,
+      nowMs: Date.now(),
+    };
+    worker.postMessage(payload);
+  }, [isWorkerReady, items, watchlistKeywords, mutedSources, wakeTick]);
+
+  const useSyncFallback = !isWorkerReady || workerResult === null;
+
+  const syncRawProcessedRiver = useMemo(() => {
+    if (!useSyncFallback) return [];
+    return processNewsRiver(items, watchlistKeywords, mutedSources, { skipClustering: true });
+  }, [useSyncFallback, items, watchlistKeywords, mutedSources]);
+
+  const rawProcessedRiver = useSyncFallback ? syncRawProcessedRiver : workerResult.rawRiver;
+
+  const syncClusteredRiver = useMemo(() => {
+    if (!useSyncFallback) return [];
     if (filters.clusterMode === 'raw') {
-      return rawProcessedRiver;
+      return syncRawProcessedRiver;
     }
     return processNewsRiver(items, watchlistKeywords, mutedSources);
-  }, [items, watchlistKeywords, mutedSources, filters.clusterMode, rawProcessedRiver]);
+  }, [
+    useSyncFallback,
+    items,
+    watchlistKeywords,
+    mutedSources,
+    filters.clusterMode,
+    syncRawProcessedRiver,
+  ]);
+
+  const clusteredRiver =
+    filters.clusterMode === 'raw'
+      ? rawProcessedRiver
+      : useSyncFallback
+      ? syncClusteredRiver
+      : workerResult.clusteredRiver;
 
   // 2. O(N) Bookmark Overlay
   const rawRiverWithBookmarks = useMemo(() => {
@@ -1941,11 +2043,13 @@ export default function App() {
     }
   };
 
-  // 2.5. Streaming EWMA Z-Score Topic Spike Radar (only recomputes when processedRiver changes)
-  const topicSpikes = useMemo(
-    () => computeTopicVelocitySpikes(processedRiver),
-    [processedRiver, wakeTick]
-  );
+  // 2.5. Streaming EWMA Z-Score Topic Spike Radar (Computed in Web Worker with sync fallback)
+  const syncTopicSpikes = useMemo(() => {
+    if (!useSyncFallback) return [];
+    return computeTopicVelocitySpikes(processedRiver);
+  }, [useSyncFallback, processedRiver, wakeTick]);
+
+  const topicSpikes = useSyncFallback ? syncTopicSpikes : workerResult.topicSpikes;
 
   // 3. Apply UI Filters (Strict chronological publish-time descending order preserved by default;
   // switches to Okapi BM25 + exponential time-decay priority rank only when sortMode === 'priority')
@@ -2615,7 +2719,7 @@ export default function App() {
             onJumpToNewWires={() => {
               setNewWireAlertCount(0);
               revealStickyHeaderNow();
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              rocketScrollToTop();
             }}
             sessionDividerTs={sessionDividerTs}
             onMarkCaughtUp={handleMarkCaughtUp}
@@ -2750,7 +2854,7 @@ export default function App() {
           setIsBookmarksOpen(false);
           setIsAlertInboxOpen(false);
           revealStickyHeaderNow();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          rocketScrollToTop();
         }}
         onTapSearch={() => {
           setIsDigestOpen(false);
@@ -2758,7 +2862,7 @@ export default function App() {
           setIsAlertInboxOpen(false);
           revealStickyHeaderNow();
           setIsMobileSearchOpen(true);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          rocketScrollToTop();
           setTimeout(() => {
             searchInputRef.current?.focus();
           }, 120);

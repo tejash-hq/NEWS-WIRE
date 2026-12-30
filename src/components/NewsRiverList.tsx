@@ -448,7 +448,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                 <SwipeableRow
                   itemId={item.id}
                   sourceKey={getPublisherMeta(item.source).canonicalKey}
-                  isBookmarked={Boolean(item.isBookmarked)}
+                  isBookmarked={Boolean(item.bookmarked)}
                   roundedClass="rounded-none"
                   onSwipeBookmark={handleSwipeBookmarkStable}
                   onSwipeMute={onMuteSource ? handleSwipeMuteStable : undefined}
@@ -482,7 +482,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                 <SwipeableRow
                   itemId={item.id}
                   sourceKey={getPublisherMeta(item.source).canonicalKey}
-                  isBookmarked={Boolean(item.isBookmarked)}
+                  isBookmarked={Boolean(item.bookmarked)}
                   roundedClass="rounded-xl"
                   onSwipeBookmark={handleSwipeBookmarkStable}
                   onSwipeMute={onMuteSource ? handleSwipeMuteStable : undefined}
