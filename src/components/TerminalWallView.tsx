@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Flame,
   Zap,
-  ChevronDown,
   Columns3,
 } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
@@ -15,8 +14,9 @@ import { getPublisherMeta } from '../lib/storyIntelligence';
 import { getSafeExternalUrl } from '../lib/urlUtils';
 
 const WALL_COLUMNS_STORAGE_KEY = 'live_wire_wall_columns_v1';
-const INITIAL_COLUMN_LIMIT = 50;
-const COLUMN_LOAD_STEP = 50;
+const INITIAL_COLUMN_LIMIT = 60;
+const COLUMN_LOAD_STEP = 60;
+const COLUMN_HYDRATION_CAP = 600;
 
 export type WallColumnKey =
   | 'india_markets_reg'
@@ -294,30 +294,40 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
   activeSourceFilter,
 }) => {
   const [limit, setLimit] = useState<number>(INITIAL_COLUMN_LIMIT);
-  const scrollRootRef = useRef<HTMLDivElement | null>(null);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setLimit(INITIAL_COLUMN_LIMIT);
   }, [columnKey]);
 
+  // Proactive idle background micro-slice hydration for zero column bottom stall
   useEffect(() => {
-    const root = scrollRootRef.current;
-    const sentinel = sentinelRef.current;
-    if (!root || !sentinel || limit >= items.length) return;
-    if (typeof IntersectionObserver === 'undefined') return;
+    const targetMax = Math.min(items.length, COLUMN_HYDRATION_CAP);
+    if (limit >= targetMax) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setLimit((prev) => Math.min(items.length, prev + COLUMN_LOAD_STEP));
-        }
-      },
-      { root, rootMargin: '180px 0px' }
-    );
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let idleId: number | null = null;
 
-    observer.observe(sentinel);
-    return () => observer.disconnect();
+    const hydrateNextSlice = () => {
+      if (cancelled) return;
+      React.startTransition(() => {
+        setLimit((prev) => Math.min(targetMax, prev + COLUMN_LOAD_STEP));
+      });
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      idleId = (window as any).requestIdleCallback(hydrateNextSlice, { timeout: 140 });
+    } else {
+      timerId = setTimeout(hydrateNextSlice, 70);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        (window as any).cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+    };
   }, [limit, items.length]);
 
   const urgentCount = useMemo(() => {
@@ -329,7 +339,6 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
   }, [items]);
 
   const windowed = useMemo(() => items.slice(0, limit), [items, limit]);
-  const hasMore = windowed.length < items.length;
 
   return (
     <section
@@ -375,10 +384,7 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
       </div>
 
       {/* Independent Scrollable Wire Feed */}
-      <div
-        ref={scrollRootRef}
-        className="overflow-y-auto overscroll-contain lg:max-h-[calc(100dvh-230px)] divide-y divide-[var(--border-subtle)] flex-1"
-      >
+      <div className="overflow-y-auto overscroll-contain lg:max-h-[calc(100dvh-230px)] divide-y divide-[var(--border-subtle)] flex-1">
         {windowed.length === 0 ? (
           <div className="p-8 text-center font-body text-xs text-[var(--text-muted)]">
             No dispatches match this desk and active filters.
@@ -395,21 +401,6 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
               activeSourceFilter={activeSourceFilter}
             />
           ))
-        )}
-
-        {hasMore && (
-          <div ref={sentinelRef} className="p-2.5 flex justify-center bg-[var(--bg-elevated)]">
-            <button
-              type="button"
-              onClick={() => setLimit((prev) => Math.min(items.length, prev + COLUMN_LOAD_STEP))}
-              className="font-display inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[10px] font-extrabold uppercase tracking-wider border border-[var(--border-subtle)] cursor-pointer tabular-nums"
-            >
-              <ChevronDown className="w-3 h-3 text-[var(--accent-primary)]" />
-              <span>
-                LOAD MORE ({windowed.length}/{items.length})
-              </span>
-            </button>
-          </div>
         )}
       </div>
     </section>

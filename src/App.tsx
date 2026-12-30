@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
+import { flushSync } from 'react-dom';
 import { AnimatePresence } from 'motion/react';
 import {
   NewsItem,
@@ -44,7 +45,6 @@ import {
   loadThemePrefs,
   applyThemeToDom,
   saveThemePrefs,
-  transitionThemeModeWithWipe,
   isValidThemeId,
   isValidThemeMode,
 } from './lib/themeConfig';
@@ -266,16 +266,68 @@ export default function App() {
   }, []);
 
   const handleToggleThemeMode = useCallback(
-    (e?: React.MouseEvent<HTMLButtonElement>) => {
+    (e?: React.MouseEvent<HTMLElement>) => {
       const nextMode: ThemeMode = themeMode === 'dark' ? 'light' : 'dark';
-      transitionThemeModeWithWipe(
-        themeId,
-        nextMode,
-        () => {
-          setThemeMode(nextMode);
-        },
-        e
-      );
+      const rect = e?.currentTarget?.getBoundingClientRect();
+      const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 48;
+      const y = rect ? rect.top + rect.height / 2 : 28;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      const root = document.documentElement;
+
+      if (!prefersReducedMotion && typeof (document as any).startViewTransition === 'function') {
+        const endRadius = Math.hypot(
+          Math.max(x, window.innerWidth - x),
+          Math.max(y, window.innerHeight - y)
+        );
+        root.classList.add('theme-transitioning');
+
+        const transition = (document as any).startViewTransition(() => {
+          flushSync(() => {
+            applyThemeToDom(themeId, nextMode);
+            setThemeMode(nextMode);
+          });
+        });
+
+        transition.ready
+          .then(() => {
+            root.animate(
+              {
+                clipPath: [
+                  `circle(0px at ${x}px ${y}px)`,
+                  `circle(${Math.ceil(endRadius)}px at ${x}px ${y}px)`,
+                ],
+              },
+              {
+                duration: 380,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                pseudoElement: '::view-transition-new(root)',
+              }
+            );
+          })
+          .catch(() => {});
+
+        transition.finished.finally(() => {
+          root.classList.remove('theme-transitioning');
+        });
+        return;
+      }
+
+      if (prefersReducedMotion) {
+        applyThemeToDom(themeId, nextMode);
+        setThemeMode(nextMode);
+        return;
+      }
+
+      root.classList.add('theme-smooth-fallback');
+      applyThemeToDom(themeId, nextMode);
+      setThemeMode(nextMode);
+      window.setTimeout(() => {
+        root.classList.remove('theme-smooth-fallback');
+      }, 260);
     },
     [themeId, themeMode]
   );

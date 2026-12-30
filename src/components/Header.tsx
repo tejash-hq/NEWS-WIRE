@@ -1415,19 +1415,20 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* 1-Click Smooth Light / Dark Mode Toggle */}
           <button
-            onClick={onToggleThemeMode}
+            type="button"
+            onClick={(e) => onToggleThemeMode(e)}
             className="font-display flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-md bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
             title={themeMode === 'dark' ? 'Switch to Light Broadcast Mode' : 'Switch to Dark Broadcast Mode'}
             aria-label={themeMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
             {themeMode === 'dark' ? (
               <>
-                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)] transition-transform duration-300 ease-out active:scale-90 hover:rotate-12" />
                 <span className="hidden sm:inline">LIGHT</span>
               </>
             ) : (
               <>
-                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)] transition-transform duration-300 ease-out active:scale-90 hover:rotate-12" />
                 <span className="hidden sm:inline">DARK</span>
               </>
             )}
@@ -1452,32 +1453,8 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex md:hidden items-center justify-between w-full gap-1.5 h-11 shrink-0">
           <LiveWireLogo size="sm" isLive={isAutoStreaming} />
 
-          {/* Mobile-only Compact Controls: Search Toggle, 4-Way Density, Theme Wipe & Settings Sheet */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (setIsMobileSearchOpen) {
-                  setIsMobileSearchOpen((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      setTimeout(() => searchInputRef.current?.focus(), 60);
-                    }
-                    return next;
-                  });
-                }
-              }}
-              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                showMobileSearchRow
-                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
-              }`}
-              title="Toggle search bar"
-              aria-label="Toggle search bar"
-            >
-              <Search className="w-3.5 h-3.5" />
-            </button>
-
+          {/* Mobile-only Compact Controls: 4-Way Density, Theme Wipe & Settings Sheet */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <div className="bg-[var(--bg-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)] flex items-center gap-0.5 shrink-0">
               <button
                 onClick={() => setDensity('compact')}
@@ -1531,7 +1508,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             <button
               type="button"
-              onClick={onToggleThemeMode}
+              onClick={(e) => onToggleThemeMode(e)}
               className="p-1.5 rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
               title={
                 themeMode === 'dark'
@@ -1541,9 +1518,9 @@ export const Header: React.FC<HeaderProps> = ({
               aria-label={themeMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
               {themeMode === 'dark' ? (
-                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)]" />
+                <Sun className="w-3.5 h-3.5 text-[var(--accent-warning)] transition-transform duration-300 ease-out active:scale-90 hover:rotate-12" />
               ) : (
-                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <Moon className="w-3.5 h-3.5 text-[var(--accent-primary)] transition-transform duration-300 ease-out active:scale-90 hover:rotate-12" />
               )}
             </button>
 

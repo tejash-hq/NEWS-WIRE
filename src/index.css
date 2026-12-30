@@ -395,22 +395,32 @@
   z-index: 9999;
 }
 
-.theme-wiping,
-.theme-wiping * {
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
   transition: none !important;
-  animation: none !important;
+}
+
+html.theme-smooth-fallback,
+html.theme-smooth-fallback body,
+html.theme-smooth-fallback header,
+html.theme-smooth-fallback main,
+html.theme-smooth-fallback nav {
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
 /* 120 FPS rendering containment helpers (zero backdrop-filter on scrolling rows) */
 .wire-row-opt {
   content-visibility: auto;
-  contain-intrinsic-size: auto 92px;
+  contain-intrinsic-size: 0 94px;
   contain: layout style paint;
 }
 
 .wire-ticker-row-opt {
   content-visibility: auto;
-  contain-intrinsic-size: auto 38px;
+  contain-intrinsic-size: 0 37px;
   contain: layout style paint;
 }
 
@@ -540,10 +550,10 @@
   transform: translate3d(0, -0.5px, 0);
 }
 
-html.theme-wiping .spike-bar-collapse,
-html.theme-wiping .spike-bar-inner,
-html.theme-wiping #topic-spike-bar .spike-pill,
-html.theme-wiping .mobile-sticky-shell {
+html.theme-transitioning .spike-bar-collapse,
+html.theme-transitioning .spike-bar-inner,
+html.theme-transitioning #topic-spike-bar .spike-pill,
+html.theme-transitioning .mobile-sticky-shell {
   transition: none !important;
 }
 

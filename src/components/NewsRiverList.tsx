@@ -5,13 +5,14 @@ import { NewsCardCompact } from './NewsCardCompact';
 import { NewsCardRich } from './NewsCardRich';
 import { NewsCardWire } from './NewsCardWire';
 import { TerminalWallView } from './TerminalWallView';
-import { Radio, Clock, RotateCcw, Globe, CheckCheck, ChevronDown } from 'lucide-react';
+import { Radio, Clock, RotateCcw, Globe, CheckCheck } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
 import { isEnglishOnlyItem } from '../lib/storyIntelligence';
 import { getTickerMeta } from '../lib/tickerIntelligence';
 
-const INITIAL_RENDER_LIMIT = 140;
-const LOAD_MORE_STEP = 140;
+const INITIAL_RENDER_LIMIT = 90;
+const MICRO_SLICE_STEP = 80;
+const PROACTIVE_HYDRATION_CAP = 2000;
 
 interface NewsRiverListProps {
   items: NewsItem[];
@@ -65,7 +66,6 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   freshArrivalIds,
 }) => {
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [renderLimit, setRenderLimit] = useState<number>(INITIAL_RENDER_LIMIT);
 
   // Defensive frontend English-only gatekeeper
@@ -83,27 +83,62 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   useEffect(() => {
     if (focusedIndex >= renderLimit - 5 && renderLimit < visibleItems.length) {
       setRenderLimit((prev) =>
-        Math.min(visibleItems.length, Math.max(prev + LOAD_MORE_STEP, focusedIndex + 20))
+        Math.min(visibleItems.length, Math.max(prev + MICRO_SLICE_STEP, focusedIndex + 20))
       );
     }
   }, [focusedIndex, renderLimit, visibleItems.length]);
 
+  // Mechanism A: Proactive idle background micro-slice hydration (zero bottom gap)
   useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel || renderLimit >= visibleItems.length) return;
-    if (typeof IntersectionObserver === 'undefined') return;
+    const targetMax = Math.min(visibleItems.length, PROACTIVE_HYDRATION_CAP);
+    if (renderLimit >= targetMax) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setRenderLimit((prev) => Math.min(visibleItems.length, prev + LOAD_MORE_STEP));
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let idleId: number | null = null;
+
+    const hydrateNextSlice = () => {
+      if (cancelled) return;
+      React.startTransition(() => {
+        setRenderLimit((prev) => Math.min(targetMax, prev + MICRO_SLICE_STEP));
+      });
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      idleId = (window as any).requestIdleCallback(hydrateNextSlice, { timeout: 120 });
+    } else {
+      timerId = setTimeout(hydrateNextSlice, 65);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        (window as any).cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [renderLimit, visibleItems.length]);
+
+  // Mechanism B: Fast-flick mid-scroll lookahead (pure math, zero layout reflow)
+  useEffect(() => {
+    if (renderLimit >= visibleItems.length) return;
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        const scrolledPlusViewport = (window.scrollY || 0) + window.innerHeight * 2.5;
+        const approxRenderedPx = renderLimit * (density === 'headline_wire' ? 38 : 96);
+        if (scrolledPlusViewport >= approxRenderedPx * 0.6) {
+          React.startTransition(() => {
+            setRenderLimit((prev) => Math.min(visibleItems.length, prev + MICRO_SLICE_STEP * 2));
+          });
         }
-      },
-      { rootMargin: '2200px 0px' }
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, [renderLimit, visibleItems.length, density]);
 
   useEffect(() => {
@@ -229,7 +264,6 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
     );
   };
 
-  const hasMoreItems = windowedItems.length < visibleItems.length;
   const effectiveRichSplitIndex =
     dividerInfo.splitIndex > 0 && dividerInfo.splitIndex < windowedItems.length
       ? dividerInfo.splitIndex
@@ -420,23 +454,6 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
               </div>
             </React.Fragment>
           ))}
-        </div>
-      )}
-
-      {/* Progressive Windowing Sentinel & Manual Load More Control */}
-      {density !== 'terminal_wall' && hasMoreItems && (
-        <div ref={sentinelRef} className="py-1.5 flex flex-col items-center justify-center gap-2">
-          <button
-            onClick={() =>
-              setRenderLimit((prev) => Math.min(visibleItems.length, prev + LOAD_MORE_STEP))
-            }
-            className="font-display inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-[11px] font-extrabold uppercase tracking-wider border border-[var(--border-subtle)] transition-colors cursor-pointer tabular-nums"
-          >
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-            <span>
-              LOAD MORE DISPATCHES ({windowedItems.length} OF {visibleItems.length} SHOWN)
-            </span>
-          </button>
         </div>
       )}
     </div>
