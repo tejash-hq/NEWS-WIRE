@@ -27,6 +27,7 @@ import {
   Trash2,
   Rss,
   Download,
+  Upload,
 } from 'lucide-react';
 import { LiveWireLogo } from './LiveWireLogo';
 import {
@@ -89,6 +90,8 @@ interface HeaderProps {
   onHealStaleWires?: () => void;
   isHealingStale?: boolean;
   totalRiverCount?: number;
+  onExportDeskConfig?: () => void;
+  onImportDeskConfig?: (rawJsonText: string) => Promise<{ ok: boolean; message: string }>;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -137,6 +140,8 @@ export const Header: React.FC<HeaderProps> = ({
   onHealStaleWires,
   isHealingStale = false,
   totalRiverCount = 0,
+  onExportDeskConfig,
+  onImportDeskConfig,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
@@ -160,6 +165,11 @@ export const Header: React.FC<HeaderProps> = ({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [deskImportStatus, setDeskImportStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const deskImportInputRef = useRef<HTMLInputElement | null>(null);
   const watchlistRef = useRef<HTMLDivElement | null>(null);
   const sourceStatusRef = useRef<HTMLDivElement | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1170,6 +1180,70 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   </div>
                 )}
+
+                {(onExportDeskConfig || onImportDeskConfig) && (
+                  <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      {onExportDeskConfig && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onExportDeskConfig();
+                            setDeskImportStatus({ ok: true, message: 'Exported desk backup JSON.' });
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md font-display text-[10px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3 h-3 text-[var(--accent-primary)]" />
+                          <span>EXPORT DESK (.JSON)</span>
+                        </button>
+                      )}
+                      {onImportDeskConfig && (
+                        <>
+                          <input
+                            ref={deskImportInputRef}
+                            type="file"
+                            accept="application/json,.json"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              try {
+                                const text = await file.text();
+                                const res = await onImportDeskConfig(text);
+                                setDeskImportStatus(res);
+                              } catch {
+                                setDeskImportStatus({
+                                  ok: false,
+                                  message: 'Could not read selected file.',
+                                });
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => deskImportInputRef.current?.click()}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md font-display text-[10px] font-extrabold uppercase tracking-wider bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3 text-[var(--accent-primary)]" />
+                            <span>IMPORT DESK (.JSON)</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {deskImportStatus && (
+                      <p
+                        className={`font-body text-[10px] font-semibold leading-snug ${
+                          deskImportStatus.ok
+                            ? 'text-[var(--accent-positive)]'
+                            : 'text-[var(--accent-urgent)]'
+                        }`}
+                      >
+                        {deskImportStatus.message}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1397,7 +1471,7 @@ export const Header: React.FC<HeaderProps> = ({
             <input
               ref={searchInputRef}
               type="text"
-              placeholder="Search wire or pull live Google News (press /)..."
+              placeholder='Search wire ("phrase", -exclude, A | B, press /)...'
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}

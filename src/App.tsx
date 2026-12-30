@@ -44,6 +44,8 @@ import {
   applyThemeToDom,
   saveThemePrefs,
   transitionThemeModeWithWipe,
+  isValidThemeId,
+  isValidThemeMode,
 } from './lib/themeConfig';
 import {
   PRESET_WORKSPACES,
@@ -53,8 +55,10 @@ import {
 import {
   loadCustomFeeds,
   saveCustomFeeds,
+  normalizeCustomFeedDefinition,
   MAX_CUSTOM_FEEDS,
 } from './lib/customFeeds';
+import { compileSearchQuery } from './lib/searchQueryParser';
 
 const DEFAULT_WATCHLIST_KEYWORDS = ['RBI', 'Nifty', 'SEBI', 'Supreme Court', 'ISRO', 'Chennai'];
 const LAST_SEEN_STORAGE_KEY = 'live_wire_last_seen_ts';
@@ -155,6 +159,7 @@ function persistRiverCache(items: NewsItem[]): void {
   try {
     const compact = realItems.slice(0, MAX_CACHED_RIVER_ITEMS).map((it) => ({
       ...it,
+      imageUrl: it.imageUrl?.startsWith('data:image/svg+xml') ? undefined : it.imageUrl,
       fullContent: (it.fullContent || it.summary || '').slice(0, 1200),
       clusteredSources: undefined,
       matchedWatchlist: undefined,
@@ -433,6 +438,7 @@ export default function App() {
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedDefinition[]>(loadCustomFeeds);
   const customFeedsRef = useRef<CustomFeedDefinition[]>(customFeeds);
+  const rehydratingCustomRef = useRef<boolean>(false);
 
   useEffect(() => {
     customFeedsRef.current = customFeeds;
@@ -488,7 +494,33 @@ export default function App() {
   const freshArrivalTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const autoDeepPulledRef = useRef<Set<string>>(new Set());
   const rawRiverRef = useRef<NewsItem[]>([]);
+  const itemsRef = useRef<NewsItem[]>(items);
+  itemsRef.current = items;
   const latestRiverTsRef = useRef<number>(0);
+  const [wakeTick, setWakeTick] = useState<number>(0);
+  const [sseReconnectNonce, setSseReconnectNonce] = useState<number>(0);
+  const inFlightLanesRef = useRef<{ regular: boolean; instant: boolean; blitz: boolean }>({
+    regular: false,
+    instant: false,
+    blitz: false,
+  });
+  const pendingWakeRetryRef = useRef<{
+    respectScrollNotice: boolean;
+    useDelta: boolean;
+    wakeMode: 'instant' | 'blitz';
+    overlapMs: number;
+  } | null>(null);
+  const fetchRiverSnapshotRef = useRef<
+    (
+      respectScrollNotice?: boolean,
+      useDelta?: boolean,
+      wakeMode?: false | 'instant' | 'blitz',
+      overlapMs?: number
+    ) => Promise<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null>
+  >(async () => null);
+  const lastActiveAtRef = useRef<number>(Date.now());
+  const lastWakeRefreshAtRef = useRef<number>(0);
+  const lastSseActivityRef = useRef<number>(Date.now());
 
   const markFreshArrivals = useCallback((ids: string[]) => {
     if (!ids || ids.length === 0) return;
@@ -785,20 +817,87 @@ export default function App() {
     setWatchlistKeywords((prev) => prev.filter((k) => k !== kw));
   };
 
-  // Full or delta river snapshot fetch (supports ?since=<ms> for lightweight serverless polling)
+  // Sync custom wires with backend
+  const syncCustomFeedsWithServer = useCallback(
+    async (feedsToSync: CustomFeedDefinition[], force = false) => {
+      try {
+        const res = await fetch('/api/news/custom-feeds/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feeds: feedsToSync, force }),
+        });
+        const data = await res.json().catch(() => null);
+        if (data?.success) {
+          if (Array.isArray(data.sourceHealth)) {
+            setSourceHealth(data.sourceHealth);
+          }
+          if (data.lastSyncTime) {
+            setLastSyncTime(data.lastSyncTime);
+          }
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
+          }
+        }
+      } catch {
+        // silent retry on next sync
+      }
+    },
+    []
+  );
+
+  // Full or overlap-delta river snapshot fetch (supports 2-stage 'instant' | 'blitz' cache-bypassed wake)
   const fetchRiverSnapshot = useCallback(
     async (
       respectScrollNotice = false,
-      useDelta = false
+      useDelta = false,
+      wakeMode: false | 'instant' | 'blitz' = false,
+      overlapMs = 0
     ): Promise<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null> => {
+      const lane: 'regular' | 'instant' | 'blitz' = wakeMode ? wakeMode : 'regular';
+      if (inFlightLanesRef.current[lane]) {
+        if (wakeMode) {
+          const prev = pendingWakeRetryRef.current;
+          pendingWakeRetryRef.current = {
+            respectScrollNotice: Boolean(prev?.respectScrollNotice || respectScrollNotice),
+            useDelta: prev ? prev.useDelta && useDelta : useDelta,
+            wakeMode: prev?.wakeMode === 'blitz' || wakeMode === 'blitz' ? 'blitz' : 'instant',
+            overlapMs: Math.max(prev?.overlapMs ?? 0, overlapMs),
+          };
+        }
+        return null;
+      }
+
+      inFlightLanesRef.current[lane] = true;
       try {
-        const sinceMs = useDelta && latestPublishedMsRef.current > 0 ? latestPublishedMsRef.current : 0;
-        const endpoint = sinceMs > 0 ? `/api/news/river?since=${sinceMs}` : '/api/news/river';
-        const res = await fetch(endpoint);
+        const hasRealItems =
+          hasHydratedRiverRef.current && itemsRef.current.some((it) => !isMockNewsItem(it.id));
+        const sinceMs =
+          useDelta && hasRealItems && latestPublishedMsRef.current > 0
+            ? Math.max(0, latestPublishedMsRef.current - overlapMs)
+            : 0;
+        let endpoint = sinceMs > 0 ? `/api/news/river?since=${sinceMs}` : '/api/news/river';
+        if (wakeMode) {
+          endpoint += `${sinceMs > 0 ? '&' : '?'}wake=1&stage=${wakeMode}&_t=${Date.now()}`;
+        }
+        const res = await fetch(endpoint, wakeMode ? { cache: 'no-store' } : undefined);
         const data = await res.json();
 
         if (data.serverMode === 'serverless') {
           setTransportMode('poll');
+        }
+
+        if (Array.isArray(data.sourceHealth)) {
+          const hasMissingCustom = customFeedsRef.current.some(
+            (f) =>
+              f.enabled === true &&
+              !data.sourceHealth.some((s: SourceHealthEntry) => s.id === `custom-${f.id}`)
+          );
+          if (hasMissingCustom && !rehydratingCustomRef.current) {
+            rehydratingCustomRef.current = true;
+            void syncCustomFeedsWithServer(customFeedsRef.current, false).finally(() => {
+              rehydratingCustomRef.current = false;
+            });
+          }
         }
 
         if (data.success && Array.isArray(data.items)) {
@@ -856,44 +955,36 @@ export default function App() {
         return null;
       } catch {
         return null;
-      }
-    },
-    [markFreshArrivals]
-  );
-
-  // Sync custom wires with backend
-  const syncCustomFeedsWithServer = useCallback(
-    async (feedsToSync: CustomFeedDefinition[], force = false) => {
-      try {
-        const res = await fetch('/api/news/custom-feeds/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ feeds: feedsToSync, force }),
-        });
-        const data = await res.json().catch(() => null);
-        if (data?.success) {
-          if (Array.isArray(data.sourceHealth)) {
-            setSourceHealth(data.sourceHealth);
-          }
-          if (data.lastSyncTime) {
-            setLastSyncTime(data.lastSyncTime);
-          }
-          if (Array.isArray(data.items) && data.items.length > 0) {
-            setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
-          }
+      } finally {
+        inFlightLanesRef.current[lane] = false;
+        const queuedWake = pendingWakeRetryRef.current;
+        if (queuedWake && !inFlightLanesRef.current[queuedWake.wakeMode]) {
+          pendingWakeRetryRef.current = null;
+          setTimeout(() => {
+            void fetchRiverSnapshotRef.current(
+              queuedWake.respectScrollNotice,
+              queuedWake.useDelta,
+              queuedWake.wakeMode,
+              queuedWake.overlapMs
+            );
+          }, 0);
         }
-      } catch {
-        // silent retry on next sync
       }
     },
-    []
+    [markFreshArrivals, syncCustomFeedsWithServer]
   );
 
-  // Manual / scheduled wire sync
+  fetchRiverSnapshotRef.current = fetchRiverSnapshot;
+
+  // Manual / scheduled wire sync (parallel upstream + custom feeds, overlap-delta fetch when hydrated)
   const handleSyncGoogleNews = useCallback(async () => {
     setIsSyncingGoogleNews(true);
     try {
-      const syncRes = await fetch('/api/news/sync-google-news', { method: 'POST' });
+      const hasCustom = customFeedsRef.current.some((f) => f.enabled);
+      const [syncRes] = await Promise.all([
+        fetch('/api/news/sync-google-news', { method: 'POST' }),
+        hasCustom ? syncCustomFeedsWithServer(customFeedsRef.current, true) : Promise.resolve(),
+      ]);
       const syncData = await syncRes.json().catch(() => null);
       if (syncData?.sourceHealth) {
         setSourceHealth(syncData.sourceHealth);
@@ -901,10 +992,11 @@ export default function App() {
       if (syncData?.lastSyncTime) {
         setLastSyncTime(syncData.lastSyncTime);
       }
-      if (customFeedsRef.current.some((f) => f.enabled)) {
-        await syncCustomFeedsWithServer(customFeedsRef.current, true);
+      if (hasHydratedRiverRef.current) {
+        await fetchRiverSnapshot(false, true, 'instant', 15 * 60 * 1000);
+      } else {
+        await fetchRiverSnapshot(false, false);
       }
-      await fetchRiverSnapshot(false, false);
     } catch {
       // silent
     } finally {
@@ -930,7 +1022,7 @@ export default function App() {
           setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
         }
         setGoogleNewsNotice(
-          `Wire Recovery: checked ${data.checkedCount || 0} feeds, healed ${
+          `Wire Recovery: checked ${data.totalTargets ?? data.checkedCount ?? 0} feeds, healed ${
             data.healedCount || 0
           }, merged ${data.addedCount || 0} live dispatches.`
         );
@@ -1035,6 +1127,216 @@ export default function App() {
     await syncCustomFeedsWithServer(customFeedsRef.current, true);
   }, [syncCustomFeedsWithServer]);
 
+  const handleExportDeskConfig = useCallback(() => {
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      themeId,
+      themeMode,
+      density,
+      floodGuard: Boolean(filters.floodGuard),
+      watchlistKeywords,
+      mutedSources,
+      customWorkspaces,
+      customFeeds,
+      savedSnapshots,
+    };
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `live-wire-desk-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [
+    themeId,
+    themeMode,
+    density,
+    filters.floodGuard,
+    watchlistKeywords,
+    mutedSources,
+    customWorkspaces,
+    customFeeds,
+    savedSnapshots,
+  ]);
+
+  const handleImportDeskConfig = useCallback(
+    async (rawJsonText: string): Promise<{ ok: boolean; message: string }> => {
+      let parsed: Record<string, unknown>;
+      try {
+        const candidate = JSON.parse(rawJsonText);
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+          return { ok: false, message: 'Invalid backup file: expected a JSON object.' };
+        }
+        parsed = candidate as Record<string, unknown>;
+      } catch {
+        return { ok: false, message: 'Invalid JSON file. Please select a valid desk backup.' };
+      }
+
+      const applied: string[] = [];
+
+      if (isValidThemeId(parsed.themeId)) {
+        setThemeId(parsed.themeId);
+        applied.push('theme');
+      }
+      if (isValidThemeMode(parsed.themeMode)) {
+        setThemeMode(parsed.themeMode);
+        applied.push('mode');
+      }
+
+      const validDensities: ViewDensity[] = ['compact', 'rich', 'headline_wire', 'terminal_wall'];
+      if (typeof parsed.density === 'string' && validDensities.includes(parsed.density as ViewDensity)) {
+        setDensity(parsed.density as ViewDensity);
+        applied.push('layout');
+      }
+
+      if (typeof parsed.floodGuard === 'boolean') {
+        const nextFlood = parsed.floodGuard;
+        setFilters((prev) => ({ ...prev, floodGuard: nextFlood }));
+      }
+
+      if (Array.isArray(parsed.watchlistKeywords)) {
+        const cleanKeywords = Array.from(
+          new Set(
+            parsed.watchlistKeywords
+              .filter((k): k is string => typeof k === 'string')
+              .map((k) => k.trim())
+              .filter((k) => k.length >= 2 && k.length <= 40)
+          )
+        ).slice(0, 50);
+        setWatchlistKeywords(cleanKeywords);
+        applied.push(`${cleanKeywords.length} watchlist`);
+      }
+
+      if (Array.isArray(parsed.mutedSources)) {
+        const cleanMuted = Array.from(
+          new Set(
+            parsed.mutedSources
+              .filter((m): m is string => typeof m === 'string')
+              .map((m) => m.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 100);
+        setMutedSources(cleanMuted);
+        applied.push(`${cleanMuted.length} muted`);
+      }
+
+      const validTimeRanges = ['all_day', 'last_hour', 'past_3_hours', 'morning'];
+      if (Array.isArray(parsed.customWorkspaces)) {
+        const cleanWorkspaces: DeskWorkspace[] = [];
+        for (const ws of parsed.customWorkspaces) {
+          if (!ws || typeof ws !== 'object' || Array.isArray(ws)) continue;
+          const rec = ws as Record<string, unknown>;
+          const wsFilters = rec.filters as Record<string, unknown> | undefined;
+          if (
+            typeof rec.id !== 'string' ||
+            !rec.id.trim() ||
+            typeof rec.name !== 'string' ||
+            !rec.name.trim() ||
+            !wsFilters ||
+            typeof wsFilters !== 'object' ||
+            typeof wsFilters.category !== 'string' ||
+            typeof wsFilters.subFilter !== 'string' ||
+            typeof wsFilters.urgency !== 'string' ||
+            typeof wsFilters.timeRange !== 'string' ||
+            !validTimeRanges.includes(wsFilters.timeRange)
+          ) {
+            continue;
+          }
+          const wsId = rec.id.trim();
+          const wsName = rec.name.trim().slice(0, 32);
+          const wsCategory = wsFilters.category as DeskWorkspace['filters']['category'];
+          const wsSubFilter = wsFilters.subFilter as string;
+          const wsUrgency = wsFilters.urgency as string;
+          const wsTimeRange = wsFilters.timeRange as DeskWorkspace['filters']['timeRange'];
+          const rawTicker = wsFilters.tickerSymbol;
+          const wsTickerSymbol: string | null | undefined =
+            typeof rawTicker === 'string' ? rawTicker : rawTicker === null ? null : undefined;
+          const rawSource = wsFilters.source;
+          const wsSource: string | undefined =
+            typeof rawSource === 'string' ? rawSource : undefined;
+          cleanWorkspaces.push({
+            id: wsId,
+            name: wsName,
+            isPreset: false,
+            filters: {
+              category: wsCategory,
+              subFilter: wsSubFilter,
+              urgency: wsUrgency,
+              timeRange: wsTimeRange,
+              watchlistOnly:
+                typeof wsFilters.watchlistOnly === 'boolean' ? wsFilters.watchlistOnly : undefined,
+              tickerSymbol: wsTickerSymbol,
+              source: wsSource,
+              clusterMode:
+                wsFilters.clusterMode === 'clustered' || wsFilters.clusterMode === 'raw'
+                  ? wsFilters.clusterMode
+                  : undefined,
+            },
+            density:
+              typeof rec.density === 'string' && validDensities.includes(rec.density as ViewDensity)
+                ? (rec.density as ViewDensity)
+                : undefined,
+          });
+          if (cleanWorkspaces.length >= 20) break;
+        }
+        setCustomWorkspaces(cleanWorkspaces);
+        applied.push(`${cleanWorkspaces.length} desks`);
+      }
+
+      if (Array.isArray(parsed.customFeeds)) {
+        const cleanFeeds: CustomFeedDefinition[] = [];
+        const seenIds = new Set<string>();
+        for (const rawFeed of parsed.customFeeds) {
+          const normalized = normalizeCustomFeedDefinition(rawFeed);
+          if (normalized && !seenIds.has(normalized.id)) {
+            seenIds.add(normalized.id);
+            cleanFeeds.push(normalized);
+            if (cleanFeeds.length >= MAX_CUSTOM_FEEDS) break;
+          }
+        }
+        setCustomFeeds(cleanFeeds);
+        applied.push(`${cleanFeeds.length} wires`);
+        void syncCustomFeedsWithServer(cleanFeeds, true);
+      }
+
+      if (parsed.savedSnapshots && typeof parsed.savedSnapshots === 'object' && !Array.isArray(parsed.savedSnapshots)) {
+        const cleanSnapshots: Record<string, NewsItem> = {};
+        const entries = Object.entries(parsed.savedSnapshots as Record<string, unknown>);
+        const validItems: NewsItem[] = [];
+        for (const [key, value] of entries) {
+          if (
+            value &&
+            typeof value === 'object' &&
+            !Array.isArray(value) &&
+            typeof (value as NewsItem).title === 'string' &&
+            typeof (value as NewsItem).publishedAt === 'string'
+          ) {
+            validItems.push(toCompactSnapshot({ ...(value as NewsItem), id: key }));
+          }
+        }
+        validItems
+          .sort((a, b) => (new Date(b.publishedAt).getTime() || 0) - (new Date(a.publishedAt).getTime() || 0))
+          .slice(0, MAX_SAVED_SNAPSHOTS)
+          .forEach((snap) => {
+            cleanSnapshots[snap.id] = snap;
+          });
+        setSavedSnapshots(cleanSnapshots);
+        applied.push(`${Object.keys(cleanSnapshots).length} saved`);
+      }
+
+      if (applied.length === 0) {
+        return { ok: false, message: 'No valid desk settings found in file.' };
+      }
+
+      return { ok: true, message: `Imported: ${applied.join(', ')}.` };
+    },
+    [syncCustomFeedsWithServer]
+  );
+
   // Pull Live from Google News RSS search trigger
   const handlePullGoogleNewsSearch = useCallback(
     async (query: string) => {
@@ -1094,10 +1396,12 @@ export default function App() {
 
     const handleOpen = () => {
       consecutiveErrors = 0;
+      lastSseActivityRef.current = Date.now();
       setIsSseConnected(true);
     };
 
     const handleNewDispatches = (event: MessageEvent) => {
+      lastSseActivityRef.current = Date.now();
       try {
         const payload = JSON.parse(event.data);
         React.startTransition(() => {
@@ -1140,19 +1444,25 @@ export default function App() {
       }
     };
 
+    const handleSseMessage = () => {
+      lastSseActivityRef.current = Date.now();
+    };
+
     eventSource.addEventListener('open', handleOpen);
+    eventSource.addEventListener('message', handleSseMessage);
     eventSource.addEventListener('new_dispatches', handleNewDispatches as EventListener);
     eventSource.addEventListener('error', handleError);
 
     return () => {
       closedIntentionally = true;
       eventSource.removeEventListener('open', handleOpen);
+      eventSource.removeEventListener('message', handleSseMessage);
       eventSource.removeEventListener('new_dispatches', handleNewDispatches as EventListener);
       eventSource.removeEventListener('error', handleError);
       eventSource.close();
       setIsSseConnected(false);
     };
-  }, [isAutoStreaming, transportMode, markFreshArrivals]);
+  }, [isAutoStreaming, transportMode, markFreshArrivals, sseReconnectNonce]);
 
   // 20-Second Lightweight Delta Poll when in serverless 'poll' mode or while SSE is disconnected
   useEffect(() => {
@@ -1160,7 +1470,7 @@ export default function App() {
     if (transportMode === 'sse' && isSseConnected) return;
 
     const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.hasFocus() || document.visibilityState === 'visible') {
         fetchRiverSnapshot(true, true);
       }
     }, DELTA_POLL_INTERVAL_MS);
@@ -1170,24 +1480,74 @@ export default function App() {
 
   // Auto 2-Minute Full Sync when tab is visible
   useEffect(() => {
+    if (!isAutoStreaming || transportMode === 'poll') return;
     const syncTimer = setInterval(() => {
-      if (isAutoStreaming && document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible') {
         handleSyncGoogleNews();
       }
     }, 120000);
     return () => clearInterval(syncTimer);
-  }, [isAutoStreaming, handleSyncGoogleNews]);
+  }, [isAutoStreaming, transportMode, handleSyncGoogleNews]);
 
-  // Immediate delta refresh when returning to tab
+  // Unified Tab + Window Focus + Standalone PWA Resume & Online Auto-Refresh
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isAutoStreaming) {
-        fetchRiverSnapshot(true, true);
+    const markInactive = () => {
+      lastActiveAtRef.current = Date.now();
+    };
+
+    const handleResumeWake = () => {
+      if (!isAutoStreaming) return;
+      const now = Date.now();
+      if (now - lastWakeRefreshAtRef.current < 4000) return;
+
+      const awayMs = now - lastActiveAtRef.current;
+      lastWakeRefreshAtRef.current = now;
+      lastActiveAtRef.current = now;
+
+      setWakeTick((t) => t + 1);
+
+      // Reset zombie SSE sockets suspended by OS sleep or app-switcher throttling
+      if (transportMode === 'sse' && now - lastSseActivityRef.current > 45000) {
+        setSseReconnectNonce((n) => n + 1);
+      }
+
+      if (awayMs < 15 * 1000) {
+        // Quick tab peek: <150ms instant warm-memory delta pull
+        void fetchRiverSnapshot(true, true, 'instant', 60 * 1000);
+      } else {
+        // 2-Stage Rocket Wake: instant warm delta paint + parallel fast-tier upstream blitz
+        void fetchRiverSnapshot(true, true, 'instant', 5 * 60 * 1000);
+        void fetchRiverSnapshot(true, awayMs < 30 * 60 * 1000, 'blitz', 10 * 60 * 1000);
+        if (awayMs >= 2 * 60 * 1000 && customFeedsRef.current.some((f) => f.enabled)) {
+          void syncCustomFeedsWithServer(customFeedsRef.current, false);
+        }
       }
     };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        markInactive();
+      } else if (document.visibilityState === 'visible') {
+        handleResumeWake();
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isAutoStreaming, fetchRiverSnapshot]);
+    window.addEventListener('blur', markInactive);
+    window.addEventListener('pagehide', markInactive);
+    window.addEventListener('focus', handleResumeWake);
+    window.addEventListener('pageshow', handleResumeWake);
+    window.addEventListener('online', handleResumeWake);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', markInactive);
+      window.removeEventListener('pagehide', markInactive);
+      window.removeEventListener('focus', handleResumeWake);
+      window.removeEventListener('pageshow', handleResumeWake);
+      window.removeEventListener('online', handleResumeWake);
+    };
+  }, [isAutoStreaming, transportMode, fetchRiverSnapshot, syncCustomFeedsWithServer]);
 
   // Initial startup fetch (fast SWR snapshot first; auto-follows up once if feeds are still pending)
   useEffect(() => {
@@ -1386,7 +1746,10 @@ export default function App() {
   };
 
   // 2.5. Streaming EWMA Z-Score Topic Spike Radar (only recomputes when processedRiver changes)
-  const topicSpikes = useMemo(() => computeTopicVelocitySpikes(processedRiver), [processedRiver]);
+  const topicSpikes = useMemo(
+    () => computeTopicVelocitySpikes(processedRiver),
+    [processedRiver, wakeTick]
+  );
 
   // 3. Apply UI Filters (Strict chronological publish-time descending order preserved by default;
   // switches to Okapi BM25 + exponential time-decay priority rank only when sortMode === 'priority')
@@ -1404,11 +1767,7 @@ export default function App() {
     const sourceFilterCanonical = sourceFilterLower
       ? getPublisherMeta(deferredFilters.source).canonicalKey
       : '';
-    const searchTokens = deferredFilters.searchQuery
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
+    const matchesSearch = compileSearchQuery(deferredFilters.searchQuery);
     const spikeTermLower = (deferredFilters.spikeTerm || '').trim().toLowerCase();
 
     const matched = activeRiver.filter((item) => {
@@ -1482,17 +1841,15 @@ export default function App() {
           return false;
         }
       }
-      if (spikeTermLower || searchTokens.length > 0) {
+      if (spikeTermLower || matchesSearch) {
         const searchableText =
           item._searchText ||
           `${item.title} ${item.summary} ${item.source}`.toLowerCase();
         if (spikeTermLower && !searchableText.includes(spikeTermLower)) {
           return false;
         }
-        for (let t = 0; t < searchTokens.length; t++) {
-          if (!searchableText.includes(searchTokens[t])) {
-            return false;
-          }
+        if (matchesSearch && !matchesSearch(searchableText)) {
+          return false;
         }
       }
       return true;
@@ -1507,7 +1864,7 @@ export default function App() {
       return applyFloodGuardPacing(matched);
     }
     return matched;
-  }, [processedRiver, rawRiverWithBookmarks, deferredFilters]);
+  }, [processedRiver, rawRiverWithBookmarks, deferredFilters, wakeTick]);
 
   // Terminal Wall items respect all global filters (search, spikeTerm, timeRange, ticker, urgency, watchlist, source)
   // while letting the 3 independent columns classify desks by category.
@@ -1525,11 +1882,7 @@ export default function App() {
     const sourceFilterCanonical = sourceFilterLower
       ? getPublisherMeta(deferredFilters.source).canonicalKey
       : '';
-    const searchTokens = deferredFilters.searchQuery
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
+    const matchesSearch = compileSearchQuery(deferredFilters.searchQuery);
     const spikeTermLower = (deferredFilters.spikeTerm || '').trim().toLowerCase();
 
     const matchedWall = activeRiver.filter((item) => {
@@ -1583,15 +1936,15 @@ export default function App() {
         );
         if (!matchesPrimary && !matchesCluster) return false;
       }
-      if (spikeTermLower || searchTokens.length > 0) {
+      if (spikeTermLower || matchesSearch) {
         const searchableText =
           item._searchText ||
           `${item.title} ${item.summary} ${item.source}`.toLowerCase();
         if (spikeTermLower && !searchableText.includes(spikeTermLower)) {
           return false;
         }
-        for (let t = 0; t < searchTokens.length; t++) {
-          if (!searchableText.includes(searchTokens[t])) return false;
+        if (matchesSearch && !matchesSearch(searchableText)) {
+          return false;
         }
       }
       return true;
@@ -1606,7 +1959,7 @@ export default function App() {
       return applyFloodGuardPacing(matchedWall);
     }
     return matchedWall;
-  }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, deferredFilters]);
+  }, [density, filteredItems, processedRiver, rawRiverWithBookmarks, deferredFilters, wakeTick]);
 
   const selectedStory = useMemo(() => {
     if (!selectedStoryId) return null;
@@ -1857,6 +2210,8 @@ export default function App() {
           onHealStaleWires={handleHealStaleWires}
           isHealingStale={isHealingStale}
           totalRiverCount={processedRiver.length}
+          onExportDeskConfig={handleExportDeskConfig}
+          onImportDeskConfig={handleImportDeskConfig}
         />
       </div>
 
@@ -2085,7 +2440,7 @@ export default function App() {
             </span>
           </div>
           <div className="hidden md:block font-body font-medium text-[var(--text-muted)]">
-            Shortcuts: J/K Navigate · Enter Read · S Save · 1-6 Desks · E Extract · / Search · Esc Close
+            Shortcuts: J/K Navigate · Enter Read · S Save · 1-6 Desks · E Extract · O Original · / Search · Esc Close
           </div>
         </div>
       </footer>

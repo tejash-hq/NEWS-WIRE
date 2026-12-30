@@ -32,7 +32,7 @@ app.use(express.json({ limit: '512kb' }));
 // Native zero-dependency Brotli / Gzip JSON compression for /api/* payloads (>= 1 KB)
 const MIN_COMPRESS_BYTES = 1024;
 app.use('/api', (req, res, next) => {
-  if (req.path === '/news/stream' || req.originalUrl.startsWith('/api/news/stream')) {
+  if (IS_VERCEL || req.path === '/news/stream' || req.originalUrl.startsWith('/api/news/stream')) {
     next();
     return;
   }
@@ -162,10 +162,14 @@ app.get('/api/news/river', async (req, res) => {
       }
     }
 
-    const payload = await getRiverPayload(sinceMs);
+    const isWake = req.query.wake === '1';
+    const wakeStage: 'instant' | 'blitz' = req.query.stage === 'instant' ? 'instant' : 'blitz';
+    const payload = await getRiverPayload(sinceMs, isWake, wakeStage);
     res.setHeader(
       'Cache-Control',
-      sinceMs
+      isWake
+        ? 'no-store'
+        : sinceMs
         ? 'public, s-maxage=15, stale-while-revalidate=60'
         : 'public, s-maxage=45, stale-while-revalidate=120'
     );

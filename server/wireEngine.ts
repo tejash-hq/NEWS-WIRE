@@ -29,7 +29,6 @@ import {
   normalizeCustomFeedDefinition,
   MAX_CUSTOM_FEEDS,
 } from '../src/lib/customFeeds.js';
-import { getNewsOutletLogoUrl } from '../src/lib/imageUtils.js';
 import { FREE_RSS_FEEDS, FeedConfig } from './feeds.js';
 
 export const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -38,7 +37,7 @@ export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const MAX_RIVER_ITEMS = 8000;
 export const FAST_ITEMS_PER_FEED = 150;
 export const GENERAL_ITEMS_PER_FEED = 150;
-export const FEED_CHUNK_SIZE = 45;
+export const FEED_CHUNK_SIZE = 70;
 export const FEED_TIMEOUT_MS = 3800;
 const MAX_FEED_BYTES = 2 * 1024 * 1024; // 2 MB cap on fetched XML payloads
 const FAST_TIER_TTL_MS = 35 * 1000;
@@ -67,8 +66,6 @@ const BROWSER_HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
   Accept: 'application/rss+xml, application/xml, text/xml, application/atom+xml;q=0.9, */*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.9',
-  'Cache-Control': 'no-cache, max-age=0',
-  Pragma: 'no-cache',
 };
 
 const rssParser = new Parser({
@@ -226,8 +223,14 @@ function loadDiskStore(): void {
           if (item.publishedAt) {
             knownItemPublishedAt.set(item.id, item.publishedAt);
           }
+          const baseItem: NewsItem = item.imageUrl?.startsWith('data:image/svg+xml')
+            ? (() => {
+                const { imageUrl: _img, ...rest } = item;
+                return rest;
+              })()
+            : item;
           return {
-            ...item,
+            ...baseItem,
             category: classified.category,
             subCategory: classified.subCategory ?? item.subCategory,
             url: sanitizeArticleUrl(item.url),
@@ -333,9 +336,15 @@ export type WireNewsItem = Omit<NewsItem, 'fullContent'> & { fullContent?: strin
  */
 export function compactItemsForWire(items: NewsItem[]): WireNewsItem[] {
   return items.map((item) => {
-    if (item.fullContent === item.summary) {
-      const { fullContent: _fc, ...rest } = item;
-      return rest;
+    const stripFull = item.fullContent === item.summary;
+    const stripSvg = Boolean(item.imageUrl?.startsWith('data:image/svg+xml'));
+    if (stripFull || stripSvg) {
+      const { fullContent: _fc, imageUrl: _img, ...rest } = item;
+      const compacted: WireNewsItem = stripFull ? rest : { ...rest, fullContent: item.fullContent };
+      if (!stripSvg && item.imageUrl !== undefined) {
+        compacted.imageUrl = item.imageUrl;
+      }
+      return compacted;
     }
     return item;
   });
@@ -712,6 +721,9 @@ async function fetchXmlWithTimeout(
   if (options?.ifModifiedSince) {
     headers['If-Modified-Since'] = options.ifModifiedSince;
   }
+  if (!options?.ifNoneMatch && !options?.ifModifiedSince) {
+    headers['Cache-Control'] = 'no-cache, max-age=0';
+  }
 
   if (options?.validateCustomRedirect) {
     let currentUrl = url;
@@ -961,7 +973,6 @@ export function parseRssItemsToNews(
       source: sourceName,
       url: cleanUrl,
       urgency: strictUrgency,
-      imageUrl: getNewsOutletLogoUrl(sourceName),
       readTime: fullContentText.length > 900 ? '3 min read' : '2 min read',
       keyTakeaways: [
         cleanTitle,
@@ -1049,6 +1060,8 @@ export function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true):
 
 // Concurrency lock around full RSS sync so manual Sync & SWR checks share the in-flight sweep
 let activeSyncPromise: Promise<number> | null = null;
+// Lightweight concurrency lock for single-wave fast-tier wake blitz sweeps
+let activeBlitzPromise: Promise<number> | null = null;
 
 function recordConditionalAndLatency(
   feedId: string,
@@ -1227,7 +1240,8 @@ async function fetchSingleFeedConfig(
   feedConfig: FeedConfig,
   forceRefresh: boolean,
   nowMs = Date.now(),
-  recoveryWindow: '6h' | '12h' = '6h'
+  recoveryWindow: '6h' | '12h' = '6h',
+  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
 ): Promise<NewsItem[]> {
   const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier);
   const cached = feedMemoryCache.get(feedConfig.id);
@@ -1236,13 +1250,15 @@ async function fetchSingleFeedConfig(
   }
 
   const startTime = Date.now();
-  const effectiveTimeout = feedConfig.timeoutMs || FEED_TIMEOUT_MS;
+  const rawTimeout = feedConfig.timeoutMs || FEED_TIMEOUT_MS;
+  const effectiveTimeout = options?.timeoutCapMs ? Math.min(rawTimeout, options.timeoutCapMs) : rawTimeout;
   const condMeta = feedConditionalMeta.get(feedConfig.id);
   const canSelfHealDomain =
     !feedConfig.isGoogleNews &&
     !feedConfig.isCustom &&
     Boolean(feedConfig.domain) &&
     feedConfig.domain !== 'news.google.com';
+  const allowDomainRecovery = canSelfHealDomain && !options?.skipDomainRecovery;
 
   if (feedConfig.isCustom) {
     const check = await validateCustomFeedUrl(feedConfig.url);
@@ -1335,7 +1351,7 @@ async function fetchSingleFeedConfig(
     let healedViaLiveSearch = false;
 
     // Self-Healing Stage 1: If direct XML is empty or stale, retry once with cache-busting query param
-    if (canSelfHealDomain && finalTelemetry.isStaleOrEmpty) {
+    if (allowDomainRecovery && finalTelemetry.isStaleOrEmpty) {
       try {
         const sep = feedConfig.url.includes('?') ? '&' : '?';
         const cacheBustedUrl = `${feedConfig.url}${sep}_cb=${Math.floor(Date.now() / 60000)}`;
@@ -1359,7 +1375,7 @@ async function fetchSingleFeedConfig(
     }
 
     // Self-Healing Stage 2: If still stale or empty, auto-heal via live Google News Domain Recovery
-    if (canSelfHealDomain && finalTelemetry.isStaleOrEmpty) {
+    if (allowDomainRecovery && finalTelemetry.isStaleOrEmpty) {
       try {
         const recoveredItems = await fetchGoogleDomainRecovery(
           feedConfig,
@@ -1414,7 +1430,7 @@ async function fetchSingleFeedConfig(
   } catch (err: any) {
     const msg = err?.message || 'Feed timeout or parse failure';
 
-    if (canSelfHealDomain) {
+    if (allowDomainRecovery) {
       try {
         const recoveredItems = await fetchGoogleDomainRecovery(
           feedConfig,
@@ -1477,7 +1493,10 @@ async function fetchSingleFeedConfig(
   }
 }
 
-async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<number> {
+async function executeGoogleAndFreeNewsSync(
+  forceRefresh: boolean,
+  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
+): Promise<number> {
   const nowMs = Date.now();
   if (forceRefresh) {
     feedMemoryCache.clear();
@@ -1485,7 +1504,14 @@ async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<numb
   }
 
   // Merge built-in feeds + enabled custom user wires, ordered fastest-first so slow feeds never stall early chunks
-  const allActiveFeeds = [...FREE_RSS_FEEDS, ...getEnabledCustomFeedConfigs()].sort((a, b) => {
+  const candidateFeeds = [...FREE_RSS_FEEDS, ...getEnabledCustomFeedConfigs()].filter(
+    (cfg) =>
+      !options?.fastOnly ||
+      cfg.tier === 'fast' ||
+      cfg.isCustom ||
+      FAST_TIER_CATEGORIES.has(cfg.category)
+  );
+  const allActiveFeeds = candidateFeeds.sort((a, b) => {
     const la = feedConditionalMeta.get(a.id)?.avgLatencyMs ?? a.timeoutMs ?? FEED_TIMEOUT_MS;
     const lb = feedConditionalMeta.get(b.id)?.avgLatencyMs ?? b.timeoutMs ?? FEED_TIMEOUT_MS;
     return la - lb;
@@ -1493,10 +1519,11 @@ async function executeGoogleAndFreeNewsSync(forceRefresh: boolean): Promise<numb
 
   const allFetchedItems: NewsItem[] = [];
 
-  for (let i = 0; i < allActiveFeeds.length; i += FEED_CHUNK_SIZE) {
-    const chunk = allActiveFeeds.slice(i, i + FEED_CHUNK_SIZE);
+  const step = options?.chunkSize || FEED_CHUNK_SIZE;
+  for (let i = 0; i < allActiveFeeds.length; i += step) {
+    const chunk = allActiveFeeds.slice(i, i + step);
     const settled = await Promise.allSettled(
-      chunk.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs, '6h'))
+      chunk.map((cfg) => fetchSingleFeedConfig(cfg, forceRefresh, nowMs, '6h', options))
     );
     const chunkItems: NewsItem[] = [];
     for (const res of settled) {
@@ -1576,26 +1603,71 @@ export async function healStaleAndErrorFeeds() {
   };
 }
 
-export function fetchGoogleAndFreeNews(forceRefresh = false): Promise<number> {
+export function fetchGoogleAndFreeNews(
+  forceRefresh = false,
+  options?: { fastOnly?: boolean; skipDomainRecovery?: boolean; timeoutCapMs?: number; chunkSize?: number }
+): Promise<number> {
   if (activeSyncPromise) {
     return activeSyncPromise;
   }
-  activeSyncPromise = executeGoogleAndFreeNewsSync(forceRefresh).finally(() => {
+  activeSyncPromise = executeGoogleAndFreeNewsSync(forceRefresh, options).finally(() => {
     activeSyncPromise = null;
   });
   return activeSyncPromise;
 }
 
-export async function getRiverPayload(sinceMs?: number) {
+export async function runTurboWakeBlitz(): Promise<number> {
+  if (activeSyncPromise) {
+    await Promise.race([
+      activeSyncPromise,
+      new Promise<number>((resolve) => setTimeout(() => resolve(0), 1400)),
+    ]);
+    return 0;
+  }
+  if (activeBlitzPromise) {
+    return activeBlitzPromise;
+  }
+  activeBlitzPromise = executeGoogleAndFreeNewsSync(false, {
+    fastOnly: true,
+    skipDomainRecovery: true,
+    timeoutCapMs: 1650,
+    chunkSize: 95,
+  }).finally(() => {
+    activeBlitzPromise = null;
+  });
+  return activeBlitzPromise;
+}
+
+export async function getRiverPayload(
+  sinceMs?: number,
+  isWake = false,
+  wakeStage: 'instant' | 'blitz' = 'blitz'
+) {
   const now = Date.now();
 
   if (!hasLiveRssLoaded) {
-    // Cold boot: wait for initial sweep so client gets real live RSS dispatches immediately
-    await fetchGoogleAndFreeNews(false).catch(() => {});
+    // On Vercel cold boot, sweep fast-tier + custom feeds in a single capped wave for sub-4s startup
+    await fetchGoogleAndFreeNews(
+      false,
+      IS_VERCEL
+        ? { fastOnly: true, skipDomainRecovery: true, timeoutCapMs: 2200, chunkSize: 95 }
+        : undefined
+    ).catch(() => {});
+  } else if (isWake) {
+    if (wakeStage === 'instant') {
+      if (!IS_VERCEL && now - lastSyncCompletedMs > 20 * 1000) {
+        void runTurboWakeBlitz().catch(() => {});
+      }
+    } else if (now - lastSyncCompletedMs > 18 * 1000) {
+      await runTurboWakeBlitz().catch(() => {});
+    }
   } else if (now - lastSyncCompletedMs > STALE_TRIGGER_MS && !activeSyncPromise) {
-    // Stale-while-revalidate: serve immediately and refresh in background (or wait on Vercel if stale > 3m)
-    if (IS_VERCEL && now - lastSyncCompletedMs > 3 * 60 * 1000) {
-      await fetchGoogleAndFreeNews(false).catch(() => {});
+    if (IS_VERCEL) {
+      // Never fire-and-forget on Vercel (CPU freezes after res.end).
+      // Vercel CDN serves cached response in 0ms via stale-while-revalidate while awaiting this synchronously when > 45s stale.
+      if (now - lastSyncCompletedMs > 45 * 1000) {
+        await fetchGoogleAndFreeNews(false, { timeoutCapMs: 3200 }).catch(() => {});
+      }
     } else {
       fetchGoogleAndFreeNews(false).catch(() => {});
     }

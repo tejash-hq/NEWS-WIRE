@@ -29,8 +29,10 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
   const [tickFlashes, setTickFlashes] = useState<Record<string, { dir: 'up' | 'down'; seq: number }>>({});
   const prevPricesRef = useRef<Map<string, number>>(new Map());
   const flashSeqRef = useRef<number>(0);
+  const lastFetchAtRef = useRef<number>(0);
 
   const fetchTickers = useCallback(async (showSpinner = false) => {
+    lastFetchAtRef.current = Date.now();
     if (showSpinner) setIsRefreshing(true);
     try {
       const url = showSpinner ? '/api/market-ticker?force=1' : '/api/market-ticker';
@@ -84,16 +86,25 @@ export const MarketTickerBar: React.FC<MarketTickerBarProps> = ({
       }
     }, 60000);
 
+    const handleResumeRefresh = () => {
+      if (Date.now() - lastFetchAtRef.current < 15000) return;
+      fetchTickers(false);
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        fetchTickers(false);
+        handleResumeRefresh();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleResumeRefresh);
+    window.addEventListener('online', handleResumeRefresh);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleResumeRefresh);
+      window.removeEventListener('online', handleResumeRefresh);
     };
   }, [fetchTickers]);
 

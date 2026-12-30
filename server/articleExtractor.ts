@@ -17,6 +17,8 @@ export interface ExtractedArticlePayload {
 }
 
 const CACHE_MAX_ENTRIES = 150;
+const RESOLVED_GOOGLE_URL_CACHE_MAX = 300;
+const GOOGLE_RESOLVE_TIMEOUT_MS = 2800;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 4500;
 const MAX_BODY_BYTES = 1536 * 1024; // 1.5 MB cap
@@ -26,6 +28,20 @@ const extractionCache = new Map<
   string,
   { fetchedAt: number; payload: ExtractedArticlePayload }
 >();
+const resolvedGoogleUrlCache = new Map<string, string>();
+
+const RESOLVER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function setCachedResolvedGoogleUrl(token: string, resolvedUrl: string): void {
+  if (resolvedGoogleUrlCache.has(token)) {
+    resolvedGoogleUrlCache.delete(token);
+  } else if (resolvedGoogleUrlCache.size >= RESOLVED_GOOGLE_URL_CACHE_MAX) {
+    const oldestKey = resolvedGoogleUrlCache.keys().next().value;
+    if (oldestKey) resolvedGoogleUrlCache.delete(oldestKey);
+  }
+  resolvedGoogleUrlCache.set(token, resolvedUrl);
+}
 
 function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map((n) => Number(n));
@@ -98,6 +114,216 @@ function isGoogleWrapperHost(hostname: string): boolean {
     host === 'news.google.com' ||
     host.endsWith('.google.com')
   );
+}
+
+function isDisallowedDecodedGoogleHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  return (
+    isGoogleWrapperHost(host) ||
+    host === 'googleusercontent.com' ||
+    host.endsWith('.googleusercontent.com') ||
+    host === 'gstatic.com' ||
+    host.endsWith('.gstatic.com')
+  );
+}
+
+function extractGoogleNewsToken(parsedUrl: URL): string | null {
+  if (parsedUrl.hostname.trim().toLowerCase() !== 'news.google.com') {
+    return null;
+  }
+  const match = parsedUrl.pathname.match(/\/(?:rss\/)?articles\/([A-Za-z0-9_-]+)/i);
+  return match?.[1] || null;
+}
+
+function tryDecodeGoogleNewsBase64Token(token: string): string | null {
+  if (!token) return null;
+  try {
+    let b64 = token.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = b64.length % 4;
+    if (padLen === 2) b64 += '==';
+    else if (padLen === 3) b64 += '=';
+    else if (padLen === 1) return null;
+
+    const buf = Buffer.from(b64, 'base64');
+    const urlRegex = /https?:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/g;
+    const candidates = [buf.toString('latin1'), buf.toString('utf8')];
+
+    for (const raw of candidates) {
+      let match: RegExpExecArray | null;
+      urlRegex.lastIndex = 0;
+      while ((match = urlRegex.exec(raw)) !== null) {
+        const cleaned = match[0].replace(/[\x00-\x1f\x7f-\xff"<>\\^`{|}]+$/g, '');
+        try {
+          const parsed = new URL(cleaned);
+          if (
+            (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+            parsed.hostname &&
+            !isDisallowedDecodedGoogleHost(parsed.hostname)
+          ) {
+            return parsed.toString();
+          }
+        } catch {
+          // continue scanning remaining matches
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function fetchGooglePageText(url: string): Promise<{ html: string; finalUrl: string } | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GOOGLE_RESOLVE_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': RESOLVER_USER_AGENT,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    if (!response.ok) return null;
+    const html = (await response.text()).slice(0, 512 * 1024);
+    return { html, finalUrl: response.url || url };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function resolveGoogleNewsUrlNetwork(articleId: string): Promise<string | null> {
+  const encodedId = encodeURIComponent(articleId);
+  const pageUrls = [
+    `https://news.google.com/rss/articles/${encodedId}?oc=5`,
+    `https://news.google.com/articles/${encodedId}`,
+  ];
+
+  let sg: string | null = null;
+  let ts: string | null = null;
+
+  for (const pageUrl of pageUrls) {
+    const page = await fetchGooglePageText(pageUrl);
+    if (!page) continue;
+
+    // Check if the request already redirected directly to the publisher article
+    try {
+      const redirected = new URL(page.finalUrl);
+      if (
+        (redirected.protocol === 'http:' || redirected.protocol === 'https:') &&
+        !isDisallowedDecodedGoogleHost(redirected.hostname)
+      ) {
+        return redirected.toString();
+      }
+    } catch {
+      // ignore invalid redirect URL
+    }
+
+    // Check for direct non-Google canonical / og:url already present in HTML
+    const directCanonical =
+      extractMetaAttribute(page.html, 'property', 'og:url') ||
+      page.html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i)?.[1];
+    if (directCanonical) {
+      try {
+        const parsedCanonical = new URL(decodeHtmlEntities(directCanonical.trim()));
+        if (
+          (parsedCanonical.protocol === 'http:' || parsedCanonical.protocol === 'https:') &&
+          !isDisallowedDecodedGoogleHost(parsedCanonical.hostname)
+        ) {
+          return parsedCanonical.toString();
+        }
+      } catch {
+        // ignore invalid canonical URL
+      }
+    }
+
+    const sgMatch = page.html.match(/data-n-a-sg="([^"]+)"/);
+    const tsMatch = page.html.match(/data-n-a-ts="([^"]+)"/);
+    if (sgMatch?.[1] && tsMatch?.[1]) {
+      sg = sgMatch[1];
+      ts = tsMatch[1];
+      break;
+    }
+  }
+
+  if (!sg || !ts) return null;
+
+  const numericTs = Number(ts);
+  if (!Number.isFinite(numericTs)) return null;
+
+  const innerReq = JSON.stringify([
+    'garturlreq',
+    [
+      ['X', 'X', ['X', 'X'], null, null, 1, 1, 'US:en', null, 1, null, null, null, null, null, 0, 1],
+      'X',
+      'X',
+      1,
+      null,
+      1,
+      1,
+      null,
+      0,
+      0,
+      null,
+      0,
+    ],
+    articleId,
+    numericTs,
+    sg,
+  ]);
+  const fReq = JSON.stringify([[['Fbv4je', innerReq, null, 'generic']]]);
+  const body = `f.req=${encodeURIComponent(fReq)}`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GOOGLE_RESOLVE_TIMEOUT_MS);
+  try {
+    const response = await fetch(
+      'https://news.google.com/_/DotsSplashUi/data/batchexecute?rpcids=Fbv4je',
+      {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': RESOLVER_USER_AGENT,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        body,
+      }
+    );
+    if (!response.ok) return null;
+    const text = await response.text();
+
+    // Parse batchexecute garturlres (handles both JSON-escaped and raw forms)
+    const directMatch = text.match(/\["garturlres","((?:\\.|[^"\\])+)"/);
+    if (directMatch?.[1]) {
+      const unescaped = JSON.parse(`"${directMatch[1]}"`) as string;
+      if (unescaped.startsWith('http://') || unescaped.startsWith('https://')) {
+        return unescaped;
+      }
+    }
+    const escapedMatch = text.match(/\[\\"garturlres\\",\\"((?:\\\\.|[^"\\]|\\(?!"))+)\\"/);
+    if (escapedMatch?.[1]) {
+      const rawCandidate = escapedMatch[1]
+        .replace(/\\\\\//g, '/')
+        .replace(/\\\//g, '/')
+        .replace(/\\u003d/gi, '=')
+        .replace(/\\u0026/gi, '&');
+      const unescaped = rawCandidate.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      if (unescaped.startsWith('http://') || unescaped.startsWith('https://')) {
+        return unescaped;
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  return null;
 }
 
 type UrlValidationResult =
@@ -524,20 +750,6 @@ export async function extractArticleFromUrl(rawUrl: string): Promise<{
 
   const normalizedUrl = validation.url.toString();
 
-  if (validation.isGoogleWrapper) {
-    return {
-      status: 200,
-      payload: {
-        success: true,
-        url: normalizedUrl,
-        paragraphs: [],
-        wordCount: 0,
-        readTimeMinutes: 1,
-        isPartialOrPaywalled: true,
-      },
-    };
-  }
-
   const cachedEntry = extractionCache.get(normalizedUrl);
   if (cachedEntry && Date.now() - cachedEntry.fetchedAt < CACHE_TTL_MS) {
     extractionCache.delete(normalizedUrl);
@@ -548,8 +760,67 @@ export async function extractArticleFromUrl(rawUrl: string): Promise<{
     };
   }
 
+  let targetUrl = validation.url;
+  let resolvedCacheKey: string | null = null;
+
+  if (validation.isGoogleWrapper) {
+    const token = extractGoogleNewsToken(validation.url);
+    if (!token) {
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          url: normalizedUrl,
+          paragraphs: [],
+          wordCount: 0,
+          readTimeMinutes: 1,
+          isPartialOrPaywalled: true,
+        },
+      };
+    }
+
+    let resolvedCandidate =
+      resolvedGoogleUrlCache.get(token) || tryDecodeGoogleNewsBase64Token(token);
+    if (!resolvedCandidate) {
+      resolvedCandidate = await resolveGoogleNewsUrlNetwork(token);
+    }
+
+    if (!resolvedCandidate) {
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          url: normalizedUrl,
+          paragraphs: [],
+          wordCount: 0,
+          readTimeMinutes: 1,
+          isPartialOrPaywalled: true,
+        },
+      };
+    }
+
+    const resolvedCheck = await validatePublicHttpUrl(resolvedCandidate);
+    if (resolvedCheck.valid === false || resolvedCheck.isGoogleWrapper) {
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          url: normalizedUrl,
+          paragraphs: [],
+          wordCount: 0,
+          readTimeMinutes: 1,
+          isPartialOrPaywalled: true,
+        },
+      };
+    }
+
+    targetUrl = resolvedCheck.url;
+    resolvedCacheKey = targetUrl.toString();
+    setCachedResolvedGoogleUrl(token, resolvedCacheKey);
+  }
+
   try {
-    const fetched = await fetchHtmlWithLimits(validation.url);
+    const fetched = await fetchHtmlWithLimits(targetUrl);
     if (fetched.isGoogleWrapper) {
       const payload: ExtractedArticlePayload = {
         success: true,
@@ -575,7 +846,7 @@ export async function extractArticleFromUrl(rawUrl: string): Promise<{
     const siteName =
       (jsonLd.siteName ? stripTagsAndNormalize(jsonLd.siteName) : undefined) ||
       extractMetaAttribute(html, 'property', 'og:site_name') ||
-      validation.url.hostname.replace(/^www\./, '');
+      targetUrl.hostname.replace(/^www\./, '');
 
     const byline =
       (jsonLd.byline ? stripTagsAndNormalize(jsonLd.byline) : undefined) ||
@@ -617,6 +888,9 @@ export async function extractArticleFromUrl(rawUrl: string): Promise<{
     };
 
     setCachedExtraction(normalizedUrl, payload);
+    if (resolvedCacheKey && resolvedCacheKey !== normalizedUrl) {
+      setCachedExtraction(resolvedCacheKey, payload);
+    }
     return { status: 200, payload };
   } catch (err: any) {
     return {

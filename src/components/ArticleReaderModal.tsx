@@ -57,6 +57,12 @@ function isExtractableArticleUrl(rawUrl?: string): boolean {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
     if (
+      host === 'news.google.com' &&
+      /\/(?:rss\/)?articles\/[A-Za-z0-9_-]+/i.test(parsed.pathname)
+    ) {
+      return true;
+    }
+    if (
       host === 'google.com' ||
       host === 'www.google.com' ||
       host === 'news.google.com' ||
@@ -183,6 +189,10 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const directWebpageUrl = item
     ? getSafeExternalUrl(item.url, cleanTitle, item.source)
     : '';
+  const resolvedExternalUrl =
+    extractedArticle?.url && !extractedArticle.url.includes('news.google.com')
+      ? getSafeExternalUrl(extractedArticle.url, cleanTitle, item?.source || '')
+      : directWebpageUrl;
   const canExtract = Boolean(item && isExtractableArticleUrl(item.url));
 
   const deterministicBrief = useMemo(() => {
@@ -331,7 +341,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   }, [item?.id, item?.url, autoExtractEnabled, handleExtractArticle]);
 
   useEffect(() => {
-    if (!item || !canExtract) return;
+    if (!item) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tagName = target?.tagName?.toUpperCase();
@@ -344,20 +354,20 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'e' || e.key === 'E') {
+      if ((e.key === 'e' || e.key === 'E') && canExtract) {
         e.preventDefault();
         void handleExtractArticle();
+      } else if ((e.key === 'o' || e.key === 'O') && resolvedExternalUrl) {
+        e.preventDefault();
+        window.open(resolvedExternalUrl, '_blank', 'noopener,noreferrer');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, canExtract, handleExtractArticle]);
+  }, [item, canExtract, handleExtractArticle, resolvedExternalUrl]);
 
-  if (!item || !deterministicBrief) return null;
-
-  const pubMeta = getPublisherMeta(item.source);
-  const clusteredSources = item.clusteredSources || [];
-  const totalSources = 1 + clusteredSources.length;
+  const clusteredSources = item?.clusteredSources || [];
+  const totalSources = item ? 1 + clusteredSources.length : 0;
 
   const formatElapsedTag = (mins: number) => {
     if (mins <= 0) return 'T+0m';
@@ -375,37 +385,44 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     return m > 0 ? `+${h}h ${m}m` : `+${h}h`;
   };
 
-  const rawMatrixEntries = [
-    {
-      id: item.id,
-      source: item.source,
-      title: cleanTitle,
-      url: directWebpageUrl,
-      timestamp: item.timestamp,
-      publishedAt: item.publishedAt,
-      isGoogleNews: item.isGoogleNews,
-      isPrimary: true,
-    },
-    ...clusteredSources.map((src) => ({
-      id: src.id,
-      source: src.source,
-      title: sanitizeNewsText(src.title),
-      url: getSafeExternalUrl(src.url, src.title, src.source),
-      timestamp: src.timestamp,
-      publishedAt: src.publishedAt,
-      isGoogleNews: src.isGoogleNews,
-      isPrimary: false,
-    })),
-  ];
+  const rawMatrixEntries = useMemo(() => {
+    if (!item) return [];
+    return [
+      {
+        id: item.id,
+        source: item.source,
+        title: cleanTitle,
+        url: directWebpageUrl,
+        timestamp: item.timestamp,
+        publishedAt: item.publishedAt,
+        isGoogleNews: item.isGoogleNews,
+        isPrimary: true,
+      },
+      ...(item.clusteredSources || []).map((src) => ({
+        id: src.id,
+        source: src.source,
+        title: sanitizeNewsText(src.title),
+        url: getSafeExternalUrl(src.url, src.title, src.source),
+        timestamp: src.timestamp,
+        publishedAt: src.publishedAt,
+        isGoogleNews: src.isGoogleNews,
+        isPrimary: false,
+      })),
+    ];
+  }, [item, cleanTitle, directWebpageUrl]);
 
-  const chronologicalMatrix = [...rawMatrixEntries].sort(
-    (a, b) =>
-      (new Date(b.publishedAt).getTime() || 0) -
-      (new Date(a.publishedAt).getTime() || 0)
+  const chronologicalMatrix = useMemo(
+    () =>
+      [...rawMatrixEntries].sort(
+        (a, b) =>
+          (new Date(b.publishedAt).getTime() || 0) -
+          (new Date(a.publishedAt).getTime() || 0)
+      ),
+    [rawMatrixEntries]
   );
 
   const evolutionTimeline = useMemo(() => {
-    if (totalSources < 3) {
+    if (!item || totalSources < 3) {
       return { entries: [], spanLabel: '' };
     }
     const asc = [...rawMatrixEntries].sort(
@@ -440,7 +457,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     });
 
     return { entries, spanLabel };
-  }, [rawMatrixEntries, totalSources]);
+  }, [item, rawMatrixEntries, totalSources]);
+
+  if (!item || !deterministicBrief) return null;
+
+  const pubMeta = getPublisherMeta(item.source);
 
   const hasFullExtractedBody = Boolean(
     extractedArticle &&
@@ -481,7 +502,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   };
 
   const handleShare = () => {
-    navigator.clipboard?.writeText(directWebpageUrl);
+    navigator.clipboard?.writeText(resolvedExternalUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };
@@ -726,7 +747,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
                 <div className="pt-1 flex flex-wrap items-center gap-2.5">
                   <a
-                    href={directWebpageUrl}
+                    href={resolvedExternalUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-display inline-flex items-center gap-2 px-4 py-2 rounded-lg wire-accent-btn text-[11px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
