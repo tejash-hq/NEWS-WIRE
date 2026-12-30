@@ -104,6 +104,7 @@ interface HeaderProps {
   onToggleFloodGuard?: () => void;
   onOpenAlerts?: () => void;
   unreadAlertCount?: number;
+  isWakeRefreshing?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -164,6 +165,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleFloodGuard,
   onOpenAlerts,
   unreadAlertCount = 0,
+  isWakeRefreshing = false,
 }) => {
   const [timeString, setTimeString] = useState<string>('');
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
@@ -452,7 +454,11 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const isWireNetworkActive = Boolean(
-    isSyncingGoogleNews || isPullingGoogleNews || isHealingStale || deepPullingSource
+    isSyncingGoogleNews ||
+      isPullingGoogleNews ||
+      isHealingStale ||
+      deepPullingSource ||
+      isWakeRefreshing
   );
   const showMobileSearchRow = isMobileSearchOpen || Boolean(searchQuery.trim());
   const hasMobileAlertDot =

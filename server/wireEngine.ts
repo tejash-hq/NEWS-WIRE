@@ -1552,8 +1552,8 @@ async function executeGoogleAndFreeNewsSync(
   }
 
   lastSyncCompletedMs = Date.now();
+  lastSyncTime = formatISTTimestamp(new Date());
   if (allFetchedItems.length > 0) {
-    lastSyncTime = formatISTTimestamp(new Date());
     schedulePersistStore();
   }
 
@@ -1663,6 +1663,7 @@ export async function getRiverPayload(
   wakeStage: 'instant' | 'blitz' = 'blitz'
 ) {
   const now = Date.now();
+  const isDelta = typeof sinceMs === 'number' && Number.isFinite(sinceMs) && sinceMs > 0;
 
   if (!hasLiveRssLoaded) {
     await fetchGoogleAndFreeNews(false, {
@@ -1672,15 +1673,16 @@ export async function getRiverPayload(
       chunkSize: 32,
     }).catch(() => {});
   } else if (isWake) {
-    if (wakeStage === 'blitz' && now - lastSyncCompletedMs > 30 * 1000) {
+    if (wakeStage === 'blitz' && now - lastSyncCompletedMs > 12 * 1000) {
       await runTurboWakeBlitz().catch(() => {});
     }
+  } else if (IS_VERCEL && isDelta && now - lastSyncCompletedMs > 35 * 1000 && !activeSyncPromise) {
+    await runTurboWakeBlitz().catch(() => {});
   } else if (!IS_VERCEL && now - lastSyncCompletedMs > STALE_TRIGGER_MS && !activeSyncPromise) {
     fetchGoogleAndFreeNews(false).catch(() => {});
   }
 
   const englishItems = riverItems.filter((item) => isEnglishOnlyItem(item));
-  const isDelta = typeof sinceMs === 'number' && Number.isFinite(sinceMs) && sinceMs > 0;
   const filteredItems = isDelta
     ? englishItems.filter((item) => {
         const pubMs = new Date(item.publishedAt).getTime();

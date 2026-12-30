@@ -607,28 +607,14 @@ export default function App() {
   const latestRiverTsRef = useRef<number>(0);
   const [wakeTick, setWakeTick] = useState<number>(0);
   const [sseReconnectNonce, setSseReconnectNonce] = useState<number>(0);
-  const inFlightLanesRef = useRef<{ regular: boolean; instant: boolean; blitz: boolean }>({
-    regular: false,
-    instant: false,
-    blitz: false,
-  });
-  const pendingWakeRetryRef = useRef<{
-    respectScrollNotice: boolean;
-    useDelta: boolean;
-    wakeMode: 'instant' | 'blitz';
-    overlapMs: number;
-  } | null>(null);
+  const [isWakeRefreshing, setIsWakeRefreshing] = useState<boolean>(false);
+  const lastSuccessfulFetchAtRef = useRef<number>(0);
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
+  const wakeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFetchMetaRef = useRef<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null>(
+    null
+  );
   const mountedAtRef = useRef<number>(Date.now());
-  const fetchRiverSnapshotRef = useRef<
-    (
-      respectScrollNotice?: boolean,
-      useDelta?: boolean,
-      wakeMode?: false | 'instant' | 'blitz',
-      overlapMs?: number
-    ) => Promise<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null>
-  >(async () => null);
-  const lastActiveAtRef = useRef<number>(Date.now());
-  const lastWakeRefreshAtRef = useRef<number>(0);
   const lastSseActivityRef = useRef<number>(Date.now());
 
   const markFreshArrivals = useCallback((ids: string[]) => {
@@ -954,29 +940,35 @@ export default function App() {
     []
   );
 
-  // Full or overlap-delta river snapshot fetch (supports 2-stage 'instant' | 'blitz' cache-bypassed wake)
+  // Full or overlap-delta river snapshot fetch (abortable, cache-bypassed, wall-clock staleness safe)
   const fetchRiverSnapshot = useCallback(
     async (
       respectScrollNotice = false,
       useDelta = false,
       wakeMode: false | 'instant' | 'blitz' = false,
       overlapMs = 0
-    ): Promise<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null> => {
-      const lane: 'regular' | 'instant' | 'blitz' = wakeMode ? wakeMode : 'regular';
-      if (inFlightLanesRef.current[lane]) {
-        if (wakeMode) {
-          const prev = pendingWakeRetryRef.current;
-          pendingWakeRetryRef.current = {
-            respectScrollNotice: Boolean(prev?.respectScrollNotice || respectScrollNotice),
-            useDelta: prev ? prev.useDelta && useDelta : useDelta,
-            wakeMode: prev?.wakeMode === 'blitz' || wakeMode === 'blitz' ? 'blitz' : 'instant',
-            overlapMs: Math.max(prev?.overlapMs ?? 0, overlapMs),
-          };
+    ): Promise<boolean> => {
+      if (wakeMode !== false) {
+        // Abort any zombie pre-lock socket so unlock refresh is never blocked
+        if (activeFetchAbortRef.current) {
+          activeFetchAbortRef.current.abort();
+          activeFetchAbortRef.current = null;
         }
-        return null;
+      } else if (activeFetchAbortRef.current) {
+        // Do not stack duplicate routine 20s polls
+        return false;
       }
 
-      inFlightLanesRef.current[lane] = true;
+      const controller = new AbortController();
+      activeFetchAbortRef.current = controller;
+      const abortTimer = setTimeout(() => {
+        controller.abort();
+      }, 7000);
+
+      if (wakeMode !== false) {
+        setIsWakeRefreshing(true);
+      }
+
       try {
         const hasRealItems =
           hasHydratedRiverRef.current && itemsRef.current.some((it) => !isMockNewsItem(it.id));
@@ -984,11 +976,20 @@ export default function App() {
           useDelta && hasRealItems && latestPublishedMsRef.current > 0
             ? Math.max(0, latestPublishedMsRef.current - overlapMs)
             : 0;
-        let endpoint = sinceMs > 0 ? `/api/news/river?since=${sinceMs}` : '/api/news/river';
-        if (wakeMode) {
-          endpoint += `${sinceMs > 0 ? '&' : '?'}wake=1&stage=${wakeMode}&_t=${Date.now()}`;
+        const params = new URLSearchParams();
+        if (sinceMs > 0) params.set('since', String(sinceMs));
+        if (wakeMode !== false) {
+          params.set('wake', '1');
+          params.set('stage', wakeMode);
         }
-        const res = await fetch(endpoint, wakeMode ? { cache: 'no-store' } : undefined);
+        params.set('_t', String(Date.now()));
+        const endpoint = `/api/news/river?${params.toString()}`;
+
+        const res = await fetch(endpoint, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) return false;
         const data = await res.json();
 
         if (data.serverMode === 'serverless') {
@@ -1009,7 +1010,13 @@ export default function App() {
           }
         }
 
-        if (data.success && Array.isArray(data.items)) {
+        if (data?.success && Array.isArray(data.items)) {
+          lastSuccessfulFetchAtRef.current = Date.now();
+          lastFetchMetaRef.current = {
+            sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
+            itemCount: data.items.length,
+          };
+
           if (data.items.length === 0) {
             React.startTransition(() => {
               if (Array.isArray(data.sourceHealth) && data.sourceHealth.length > 0) {
@@ -1017,10 +1024,7 @@ export default function App() {
               }
               if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
             });
-            return {
-              sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
-              itemCount: 0,
-            };
+            return true;
           }
 
           if (!hasHydratedRiverRef.current && !useDelta) {
@@ -1033,10 +1037,7 @@ export default function App() {
               if (data.lastSyncTime) setLastSyncTime(data.lastSyncTime);
               setItems((prev) => mergeRiverDispatches(prev, data.items).merged);
             });
-            return {
-              sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
-              itemCount: data.items.length,
-            };
+            return true;
           }
 
           React.startTransition(() => {
@@ -1056,34 +1057,21 @@ export default function App() {
             });
           });
 
-          return {
-            sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
-            itemCount: data.items.length,
-          };
+          return true;
         }
-        return null;
+        return false;
       } catch {
-        return null;
+        return false;
       } finally {
-        inFlightLanesRef.current[lane] = false;
-        const queuedWake = pendingWakeRetryRef.current;
-        if (queuedWake && !inFlightLanesRef.current[queuedWake.wakeMode]) {
-          pendingWakeRetryRef.current = null;
-          setTimeout(() => {
-            void fetchRiverSnapshotRef.current(
-              queuedWake.respectScrollNotice,
-              queuedWake.useDelta,
-              queuedWake.wakeMode,
-              queuedWake.overlapMs
-            );
-          }, 0);
+        clearTimeout(abortTimer);
+        if (activeFetchAbortRef.current === controller) {
+          activeFetchAbortRef.current = null;
+          setIsWakeRefreshing(false);
         }
       }
     },
     [markFreshArrivals, syncCustomFeedsWithServer]
   );
-
-  fetchRiverSnapshotRef.current = fetchRiverSnapshot;
 
   // Manual / scheduled wire sync (parallel upstream + custom feeds, overlap-delta fetch when hydrated)
   const handleSyncGoogleNews = useCallback(async () => {
@@ -1579,8 +1567,8 @@ export default function App() {
     if (transportMode === 'sse' && isSseConnected) return;
 
     const interval = setInterval(() => {
-      if (document.hasFocus() || document.visibilityState === 'visible') {
-        fetchRiverSnapshot(true, true);
+      if (document.visibilityState === 'visible') {
+        void fetchRiverSnapshot(true, true, false, 2 * 60 * 1000);
       }
     }, DELTA_POLL_INTERVAL_MS);
 
@@ -1598,21 +1586,28 @@ export default function App() {
     return () => clearInterval(syncTimer);
   }, [isAutoStreaming, transportMode, handleSyncGoogleNews]);
 
-  // Unified Tab + Window Focus + Standalone PWA Resume & Online Auto-Refresh
+  // Unified Phone-Unlock PWA + Desktop Website Wake Listener (Wall-Clock Staleness + Radio Recovery Retry + Sleep/Freeze Detector)
   useEffect(() => {
-    const markInactive = () => {
-      lastActiveAtRef.current = Date.now();
-    };
+    let cancelled = false;
+    let lastHeartbeat = Date.now();
 
-    const handleResumeWake = () => {
-      if (!isAutoStreaming) return;
+    const triggerWakeSequence = async (attempt = 0) => {
+      if (cancelled || !isAutoStreaming) return;
+      if (document.visibilityState === 'hidden') return;
+
       const now = Date.now();
-      if (now - mountedAtRef.current < 5000) return;
-      if (now - lastWakeRefreshAtRef.current < 4000) return;
+      if (now - mountedAtRef.current < 2500) return;
 
-      const awayMs = now - lastActiveAtRef.current;
-      lastWakeRefreshAtRef.current = now;
-      lastActiveAtRef.current = now;
+      const stalenessMs =
+        lastSuccessfulFetchAtRef.current > 0 ? now - lastSuccessfulFetchAtRef.current : Infinity;
+
+      // Throttle only when we ALREADY completed a fresh fetch within the last 3.5s
+      if (attempt === 0 && stalenessMs < 3500) return;
+
+      if (wakeRetryTimerRef.current) {
+        clearTimeout(wakeRetryTimerRef.current);
+        wakeRetryTimerRef.current = null;
+      }
 
       setWakeTick((t) => t + 1);
 
@@ -1621,40 +1616,60 @@ export default function App() {
         setSseReconnectNonce((n) => n + 1);
       }
 
-      if (awayMs < 15 * 1000) {
-        // Quick tab peek: <150ms instant warm-memory delta pull
-        void fetchRiverSnapshot(true, true, 'instant', 60 * 1000);
-      } else {
-        // Single clean cache-bypassed wake pull (no competing dual requests)
-        void fetchRiverSnapshot(true, awayMs < 30 * 60 * 1000, 'blitz', 5 * 60 * 1000);
-        if (awayMs >= 2 * 60 * 1000 && customFeedsRef.current.some((f) => f.enabled)) {
-          void syncCustomFeedsWithServer(customFeedsRef.current, false);
-        }
+      const useDelta = stalenessMs < 25 * 60 * 1000;
+      const ok = await fetchRiverSnapshot(true, useDelta, 'blitz', 5 * 60 * 1000);
+
+      if (cancelled) return;
+
+      if (!ok && attempt < 2) {
+        const delayMs = attempt === 0 ? 1000 : 2500;
+        wakeRetryTimerRef.current = setTimeout(() => {
+          wakeRetryTimerRef.current = null;
+          void triggerWakeSequence(attempt + 1);
+        }, delayMs);
+        return;
+      }
+
+      if (ok && stalenessMs >= 60 * 1000 && customFeedsRef.current.some((f) => f.enabled)) {
+        void syncCustomFeedsWithServer(customFeedsRef.current, false);
       }
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        markInactive();
-      } else if (document.visibilityState === 'visible') {
-        handleResumeWake();
+      if (document.visibilityState === 'visible') {
+        void triggerWakeSequence(0);
       }
     };
+    const handleFocus = () => void triggerWakeSequence(0);
+    const handlePageShow = () => void triggerWakeSequence(0);
+    const handleOnline = () => void triggerWakeSequence(0);
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('blur', markInactive);
-    window.addEventListener('pagehide', markInactive);
-    window.addEventListener('focus', handleResumeWake);
-    window.addEventListener('pageshow', handleResumeWake);
-    window.addEventListener('online', handleResumeWake);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('online', handleOnline);
+
+    // Wall-clock sleep/freeze detector for Android WebAPK / laptop lid resume
+    const heartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      const gap = now - lastHeartbeat;
+      lastHeartbeat = now;
+      if (gap > 6000 && document.visibilityState === 'visible') {
+        void triggerWakeSequence(0);
+      }
+    }, 2000);
 
     return () => {
+      cancelled = true;
+      if (wakeRetryTimerRef.current) {
+        clearTimeout(wakeRetryTimerRef.current);
+        wakeRetryTimerRef.current = null;
+      }
+      clearInterval(heartbeatTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('blur', markInactive);
-      window.removeEventListener('pagehide', markInactive);
-      window.removeEventListener('focus', handleResumeWake);
-      window.removeEventListener('pageshow', handleResumeWake);
-      window.removeEventListener('online', handleResumeWake);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('online', handleOnline);
     };
   }, [isAutoStreaming, transportMode, fetchRiverSnapshot, syncCustomFeedsWithServer]);
 
@@ -1663,13 +1678,14 @@ export default function App() {
     let cancelled = false;
     let followUpTimer: ReturnType<typeof setTimeout> | null = null;
 
-    fetchRiverSnapshot(false, false).then((meta) => {
+    fetchRiverSnapshot(false, false).then((ok) => {
       if (cancelled) return;
       if (customFeedsRef.current.some((f) => f.enabled)) {
         void syncCustomFeedsWithServer(customFeedsRef.current, false);
       }
+      const meta = lastFetchMetaRef.current;
       const hasPending = Boolean(meta?.sourceHealth?.some((s) => s.status === 'pending'));
-      if (hasPending || !meta || meta.itemCount < 100) {
+      if (!ok || hasPending || !meta || meta.itemCount < 100) {
         followUpTimer = setTimeout(() => {
           if (!cancelled) {
             void fetchRiverSnapshot(false, false);
@@ -2458,6 +2474,7 @@ export default function App() {
           onToggleFloodGuard={() => setFilters((p) => ({ ...p, floodGuard: !p.floodGuard }))}
           onOpenAlerts={() => setIsAlertInboxOpen(true)}
           unreadAlertCount={unreadAlertCount}
+          isWakeRefreshing={isWakeRefreshing}
         />
       </div>
 
