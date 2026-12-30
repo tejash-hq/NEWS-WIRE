@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useMemo, useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { NewsItem, ViewDensity } from '../types';
 import { NewsCardCompact } from './NewsCardCompact';
@@ -11,7 +11,7 @@ import { isEnglishOnlyItem } from '../lib/storyIntelligence';
 import { getTickerMeta } from '../lib/tickerIntelligence';
 
 const INITIAL_RENDER_LIMIT = 90;
-const MICRO_SLICE_STEP = 80;
+const MICRO_SLICE_STEP = 120;
 const PROACTIVE_HYDRATION_CAP = 2000;
 
 interface NewsRiverListProps {
@@ -76,6 +76,15 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
   );
   const activeTickerMeta = getTickerMeta(activeTickerSymbol);
 
+  const onOpenStoryRef = useRef(onOpenStory);
+  onOpenStoryRef.current = onOpenStory;
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
+  const handleOpenStoryStable = useCallback((story: NewsItem) => {
+    const idx = visibleItemsRef.current.indexOf(story);
+    onOpenStoryRef.current(story, idx >= 0 ? idx : undefined);
+  }, []);
+
   useEffect(() => {
     setRenderLimit(INITIAL_RENDER_LIMIT);
   }, [searchQuery, activeSourceFilter, activeTickerSymbol, activeClusterMode, density]);
@@ -121,7 +130,8 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
 
   // Mechanism B: Fast-flick mid-scroll lookahead (pure math, zero layout reflow)
   useEffect(() => {
-    if (renderLimit >= visibleItems.length) return;
+    const targetMax = Math.min(visibleItems.length, PROACTIVE_HYDRATION_CAP);
+    if (renderLimit >= targetMax) return;
     let ticking = false;
     const onScroll = () => {
       if (ticking) return;
@@ -132,7 +142,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
         const approxRenderedPx = renderLimit * (density === 'headline_wire' ? 38 : 96);
         if (scrolledPlusViewport >= approxRenderedPx * 0.6) {
           React.startTransition(() => {
-            setRenderLimit((prev) => Math.min(visibleItems.length, prev + MICRO_SLICE_STEP * 2));
+            setRenderLimit((prev) => Math.min(targetMax, prev + MICRO_SLICE_STEP * 2));
           });
         }
       });
@@ -298,7 +308,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
           items={visibleWallItems}
           selectedStoryId={selectedStoryId}
           isSplitOpen={isSplitOpen}
-          onOpenStory={(story) => onOpenStory(story)}
+          onOpenStory={handleOpenStoryStable}
           onToggleBookmark={onToggleBookmark}
           onFilterSource={onFilterSource}
           activeSourceFilter={activeSourceFilter}
@@ -324,7 +334,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                       item={item}
                       isFocused={focusedIndex === idx}
                       isSelected={selectedStoryId === item.id}
-                      onOpenStory={(story) => onOpenStory(story, idx)}
+                      onOpenStory={handleOpenStoryStable}
                       onToggleBookmark={onToggleBookmark}
                       onPlayAudio={onPlayAudio}
                       onFilterSource={onFilterSource}
@@ -355,7 +365,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                         item={item}
                         isFocused={focusedIndex === idx}
                         isSelected={selectedStoryId === item.id}
-                        onOpenStory={(story) => onOpenStory(story, idx)}
+                        onOpenStory={handleOpenStoryStable}
                         onToggleBookmark={onToggleBookmark}
                         onPlayAudio={onPlayAudio}
                         onFilterSource={onFilterSource}
@@ -386,7 +396,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                     item={item}
                     isFocused={focusedIndex === idx}
                     isSelected={selectedStoryId === item.id}
-                    onOpenStory={(story) => onOpenStory(story, idx)}
+                    onOpenStory={handleOpenStoryStable}
                     onToggleBookmark={onToggleBookmark}
                     onPlayAudio={onPlayAudio}
                     onFilterSource={onFilterSource}
@@ -418,7 +428,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   item={item}
                   isFocused={focusedIndex === idx}
                   isSelected={selectedStoryId === item.id}
-                  onOpenStory={(story) => onOpenStory(story, idx)}
+                  onOpenStory={handleOpenStoryStable}
                   onToggleBookmark={onToggleBookmark}
                   onFilterSource={onFilterSource}
                   activeSourceFilter={activeSourceFilter}
@@ -443,7 +453,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                   item={item}
                   isFocused={focusedIndex === idx}
                   isSelected={selectedStoryId === item.id}
-                  onOpenStory={(story) => onOpenStory(story, idx)}
+                  onOpenStory={handleOpenStoryStable}
                   onToggleBookmark={onToggleBookmark}
                   onPlayAudio={onPlayAudio}
                   onFilterSource={onFilterSource}
