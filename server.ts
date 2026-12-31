@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config({ path: ['.env.local', '.env'] });
 
 import express from 'express';
+import http from 'node:http';
 import path from 'path';
 import zlib from 'node:zlib';
 import {
@@ -348,12 +349,15 @@ app.get('/api/article/extract', async (req, res) => {
 
 // Start persistent server + Vite/static middleware only outside Vercel Serverless
 async function startLocalOrContainerServer() {
-  startPersistentBackgroundLoops();
+  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -365,8 +369,11 @@ async function startLocalOrContainerServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`LIVE WIRE server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      startPersistentBackgroundLoops();
+    }, 1500);
   });
 }
 

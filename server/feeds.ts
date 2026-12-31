@@ -668,7 +668,8 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'indiatoday-top',
-    url: 'https://www.indiatoday.in/rss/home',
+    url: 'https://www.indiatoday.in/rss/1206514',
+    fallbackUrl: 'https://www.indiatoday.in/rss/1206578',
     domain: 'indiatoday.in',
     category: 'india',
     defaultSource: 'India Today',
@@ -888,14 +889,6 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
 
   // --- TECH, AI & STARTUPS ---
   {
-    id: 'hn-frontpage',
-    url: 'https://hnrss.org/frontpage?points=100',
-    domain: 'news.ycombinator.com',
-    category: 'tech',
-    defaultSource: 'Hacker News',
-    tier: 'general',
-  },
-  {
     id: 'inc42-feed',
     url: 'https://inc42.com/feed/',
     domain: 'inc42.com',
@@ -1104,7 +1097,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'gnews-culture',
-    url: 'https://news.google.com/rss/search?q=(%22art+exhibition%22+OR+%22architecture+biennale%22+OR+%22film+festival%22+OR+%22booker+prize%22+OR+%22museum+exhibition%22+OR+%22literature+festival%22+OR+%22contemporary+art%22)+-professor+-assistant+-faculty+-vacancy+when:12h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(%22art+exhibition%22+OR+%22architecture+biennale%22+OR+%22film+festival%22+OR+%22booker+prize%22+OR+%22museum+exhibition%22+OR+%22literature+festival%22+OR+%22contemporary+art%22)+-professor+-assistant+-faculty+-vacancy+-gossip+-rumours+-paparazzi+-%22bigg+boss%22+when:12h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'culture',
     defaultSource: 'Google News Culture',
@@ -1145,7 +1138,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'firehose-india-breaking-1h',
-    url: 'https://news.google.com/rss/search?q=(India+OR+Delhi+OR+Mumbai+OR+Chennai+OR+Bengaluru+OR+%22Supreme+Court%22+OR+Parliament+OR+Cabinet)+when:1h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(India+OR+Delhi+OR+Mumbai+OR+Chennai+OR+Bengaluru+OR+%22Supreme+Court%22+OR+Parliament+OR+Cabinet)+-deal+-discount+-%22check+deal%22+when:1h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'india',
     defaultSource: 'India Breaking Firehose',
@@ -1154,7 +1147,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'firehose-tn-south-2h',
-    url: 'https://news.google.com/rss/search?q=(Chennai+OR+%22Tamil+Nadu%22+OR+Madurai+OR+Coimbatore+OR+Bengaluru+OR+Hyderabad+OR+Kochi)+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://news.google.com/rss/search?q=(Chennai+OR+%22Tamil+Nadu%22+OR+Madurai+OR+Coimbatore+OR+Bengaluru+OR+Hyderabad+OR+Kochi)+-deal+-discount+-%22check+deal%22+when:2h&hl=en-IN&gl=IN&ceid=IN:en',
     domain: 'news.google.com',
     category: 'india',
     subCategory: 'chennai_south',
@@ -1173,7 +1166,7 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
   {
     id: 'firehose-tech-ai-2h',
-    url: 'https://news.google.com/rss/search?q=(OpenAI+OR+Nvidia+OR+Anthropic+OR+Gemini+OR+Semiconductor+OR+TSMC+OR+Cybersecurity+OR+Startup+OR+Apple+OR+Microsoft)+when:2h&hl=en-US&gl=US&ceid=US:en',
+    url: 'https://news.google.com/rss/search?q=(OpenAI+OR+Nvidia+OR+Anthropic+OR+Gemini+OR+Semiconductor+OR+TSMC+OR+Cybersecurity+OR+Startup+OR+Apple+OR+Microsoft)+-deal+-discount+-%22check+deal%22+when:2h&hl=en-US&gl=US&ceid=US:en',
     domain: 'news.google.com',
     category: 'tech',
     subCategory: 'ai_models',
@@ -1183,24 +1176,6 @@ export const FREE_RSS_FEEDS: FeedConfig[] = [
   },
 
   // --- ENTERTAINMENT & CINEMA ---
-  {
-    id: 'toi-ent',
-    url: 'https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms',
-    domain: 'timesofindia.indiatimes.com',
-    category: 'entertainment',
-    defaultSource: 'TOI Entertainment',
-    tier: 'general',
-    failoverQuery: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
-  },
-  {
-    id: 'ndtv-movies',
-    url: 'https://feeds.feedburner.com/ndtvmovies-latest',
-    domain: 'ndtv.com',
-    category: 'entertainment',
-    defaultSource: 'NDTV Movies',
-    tier: 'general',
-    failoverQuery: '(cinema OR movie OR film OR bollywood OR hollywood OR ott OR actor OR series)',
-  },
   {
     id: 'hindu-cinema',
     url: 'https://www.thehindu.com/entertainment/feeder/default.rss',

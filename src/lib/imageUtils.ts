@@ -28,15 +28,7 @@ export function getNewsOutletLogoUrl(sourceName: string = 'LiveWire'): string {
   let subText = 'VERIFIED NEWS DISPATCH';
   let logoSvg = '';
 
-  if (lower.includes('pinkvilla')) {
-    brandColor = '#1F0010';
-    accentColor = '#EC4899';
-    subText = 'CINEMA, CELEBS & ENTERTAINMENT';
-    logoSvg = `<g transform="translate(180, 145)">
-      <rect x="0" y="0" width="440" height="80" rx="12" fill="#EC4899"/>
-      <text x="220" y="56" font-family="Arial, sans-serif" font-weight="900" font-size="46" fill="#FFFFFF" text-anchor="middle" letter-spacing="3">PINKVILLA</text>
-    </g>`;
-  } else if (lower.includes('variety')) {
+  if (lower.includes('variety')) {
     brandColor = '#0F172A';
     accentColor = '#D97706';
     subText = 'THE BUSINESS OF ENTERTAINMENT';
@@ -51,14 +43,6 @@ export function getNewsOutletLogoUrl(sourceName: string = 'LiveWire'): string {
     logoSvg = `<g transform="translate(180, 145)">
       <rect x="0" y="0" width="440" height="80" rx="8" fill="#DC2626"/>
       <text x="220" y="56" font-family="Impact, Arial Black" font-weight="900" font-size="50" fill="#FFFFFF" text-anchor="middle" letter-spacing="4">DEADLINE</text>
-    </g>`;
-  } else if (lower.includes('bollywood hungama') || lower.includes('hungama')) {
-    brandColor = '#1A000A';
-    accentColor = '#E11D48';
-    subText = 'PREMIER INDIAN CINEMA PORTAL';
-    logoSvg = `<g transform="translate(120, 145)">
-      <rect x="0" y="0" width="560" height="80" rx="10" fill="#E11D48"/>
-      <text x="280" y="54" font-family="Arial, sans-serif" font-weight="900" font-size="36" fill="#FFFFFF" text-anchor="middle" letter-spacing="2">BOLLYWOOD HUNGAMA</text>
     </g>`;
   } else if (lower.includes('hollywood reporter')) {
     brandColor = '#0B132B';

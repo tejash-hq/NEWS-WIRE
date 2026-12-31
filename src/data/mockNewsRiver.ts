@@ -9,7 +9,7 @@ export const INITIAL_NEWS_RIVER: NewsItem[] = [
     summary: 'Indian cinema registers historic global box office revenues with unprecedented multiplex occupancy across Hindi, Telugu, Tamil, and North American IMAX screens.',
     fullContent: `MUMBAI & HYDERABAD — Indian cinema unlocked another historic box office milestone today as the latest multi-language action tentpole surpassed ₹1,000 Crore gross globally in record-breaking speed.\n\nThe spectacle witnessed packed houses across Mumbai, Hyderabad, Chennai, and Bengaluru, alongside sold-out premium IMAX formats in New York, London, and Dubai.\n\nTrade analysts attribute the massive surge to compelling narrative scale, star power, and universal audience appeal.`,
     category: 'entertainment',
-    source: 'Bollywood Hungama',
+    source: 'The Hindu',
     urgency: 'flash',
     readTime: '3 min read',
     keyTakeaways: [
@@ -19,7 +19,7 @@ export const INITIAL_NEWS_RIVER: NewsItem[] = [
     ],
     tags: ['IndianCinema', 'BoxOffice', 'Bollywood', 'Tollywood', 'IMAX'],
     impactScore: 9,
-    author: 'Taran Adarsh',
+    author: 'Entertainment Desk',
     location: 'Mumbai, India'
   },
   {

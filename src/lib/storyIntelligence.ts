@@ -45,6 +45,18 @@ const PAID_PR_WIRE_REGEX =
 const ROUTINE_MICRO_FILING_REGEX =
   /\b(loss\s+of\s+share\s+certificates?|duplicate\s+share\s+certificates?|issue\s+of\s+duplicate\s+share|closure\s+of\s+trading\s+window|trading\s+window\s+closure|intimation\s+of\s+board\s+meeting|outcome\s+of\s+board\s+meeting|postal\s+ballot\s+notice|scrutinizer'?s?\s+report|corrigendum\s+to\s+notice|newspaper\s+(?:publication|advertisement)|reg(?:ulation|\.)?\s*30\b|reg(?:ulation|\.)?\s*39\s*\(3\)|investor\s+presentation|earnings\s+call\s+transcript|schedule\s+of\s+analyst|analyst\s*\/?\s*institutional\s+investor\s+meet|esop\s+allotment|allotment\s+of\s+esop|record\s+date\s+intimation|agm\s*\/?\s*egm\s+notice|compliance\s+certificate|secretarial\s+compliance|shareholding\s+pattern|statement\s+of\s+deviation|related\s+party\s+transactions?)\b/i;
 
+const BLOCKED_NON_AUTHENTIC_SOURCE_REGEX =
+  /\b(hacker\s+news|hnrss|reddit|slashdot|quora|medium|substack|pinkvilla|bollywood\s+hungama|bollywoodhungama|bollywoodlife|bollywoodshaadis|etimes|bombay\s+times|ht\s+city|news18\s+showsha|showsha|koimoi|filmfare|filmibeat|tellychakkar|telly\s+updates|india\s+forums|zoom(?:\s+tv)?|spotboye|lehren|instant\s+bollywood|viral\s+bhayani|manav\s+manglani|galatta|behindwoods|indiaglitz|cinejosh|mirchi9|greatandhra|gulte|tupaki|123telugu|tollywood\.net|ottplay|masala\.com|mensxp|idiva|scoopwhoop|hauterrfly|popxo|curly\s+tales|missmalini|tmz|page\s+six|daily\s+mail|dailymail|the\s+sun|the\s+mirror|daily\s+mirror|daily\s+star|daily\s+express|metro\.co\.uk|ok!\s*magazine|us\s+weekly|in\s+touch\s+weekly|life\s*&\s*style|star\s+magazine|national\s+enquirer|e!\s*online|e!\s*news|people(?:\s+magazine)?|just\s+jared|perez\s+hilton|perezhilton|radaronline|mediatakeout|the\s+shade\s+room|deuxmoi|popcrave|pop\s+base|buzzfeed|bored\s+panda|ladbible|unilad|cheezburger|screenrant|cbr|collider|we\s+got\s+this\s+covered|giant\s+freakin\s+robot|inside\s+the\s+magic|dexerto|sportskeeda|essentiallysports|soapcentral|cheatsheet|nicki\s+swift|the\s+list|looper|hello!\s*magazine|grazia|cosmopolitan|glamour|elle|teen\s+vogue|republic\s+world|dailyhunt|newscord|msn|aol|newsbreak|smartnews|flipboard|inshorts|opindia|siasat|hans\s+india|rising\s+kashmir|free\s*press\s*journal|freepressjournal|oneindia|latestly|india\.com|abp\s+live|news24online|zeenews|zee\s+news|dna\s+india|times\s+now|multibagg|quantisnow|traders\s+union|fxempire|fxstreet|simply\s+wall\s+st|stocktwits|benzinga|zacks|motley\s+fool|insider\s+monkey|guru\s+focus|tipranks|investorplace|24\/7\s*wall\s*st|finbold|ambcrypto|coingape|cryptopotato|u\.today|beincrypto|watchguru|watcher\.guru|kalkine|equitymaster|trade\s+brains|goodreturns|bankbazaar|paisabazaar|military\s+watch\s+magazine)\b/i;
+
+const CELEBRITY_GOSSIP_HEADLINE_REGEX =
+  /\b(dating\s+rumou?rs?|divorce\s+rumou?rs?|break-?up\s+rumou?rs?|engagement\s+rumou?rs?|pregnancy\s+rumou?rs?|rumou?red\s+(?:boyfriend|girlfriend|partner|beau)|spotted\s+(?:at\s+airport|outside\s+gym|on\s+dinner\s+date)|airport\s+look|gym\s+look|ootd\b|paparazzi|papped\b|netizens\s+(?:troll|slam|roast|react|can't\s+keep\s+calm)|gets\s+brutally\s+trolled|shuts\s+down\s+trolls|breaks\s+silence\s+on\s+(?:divorce|dating|trolling|breakup)|wardrobe\s+malfunction|oops\s+moment|steamy\s+scenes?|bold\s+avatar|bikini\s+pics?|drops\s+jaw-?dropping\s+photos|bigg\s+boss\s+\d*|khatron\s+ke\s+khiladi|splitsvilla|roadies|koffee\s+with\s+karan|love\s+island|kardashians?|jenner|royal\s+feud|meghan\s+markle\s+and\s+prince\s+harry)\b/i;
+
+const AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX =
+  /\b(check\s+(?:the\s+)?deals?|big\s+price\s+cut|massive\s+price\s+cut|gets\s+(?:rs\.?|₹|\$)?\s*[\d,]+\s+(?:discount|price\s+cut|off)|available\s+(?:below|under)\s+(?:rs\.?|₹)\s*[\d,]+|flipkart\s+sale|amazon\s+(?:sale|deal|great\s+indian)|bank\s+offers?\s+and\s+discounts?|best\s+smartphones?\s+under|top\s+\d+\s+(?:phones|laptops|deals)|how\s+to\s+buy\s+online|coupon\s+code|promo\s+code)\b/i;
+
+const RAW_SOCIAL_LEAK_REGEX =
+  /^(?:>\s*|top\s+comment\s+on\s+|watch:\s*netizens\s+|netizens\s+react)|\b(fuck|shit|bitch|asshole)\b/i;
+
 const ACTION_OR_CONNECTOR_CUE_REGEX =
   /\b(wins?|loses?|lost|beats?|cuts?|hikes?|raises?|drops?|falls?|fell|jumps?|surges?|soars?|slumps?|dives?|plunges?|rises?|rose|hits?|tops?|sets?|bans?|approves?|clears?|launches?|unveils?|opens?|closes?|halted?|halts?|dies|dead|killed|kills|warns?|urges?|vows?|calls?|backs?|blocks?|seeks?|plans?|eyes?|signs?|seals?|reports?|posts?|nets?|misses?|flags?|probes?|arrests?|held|charged?|faces?|joins?|exits?|quits?|steps|named|elected|ordered|orders?|rules?|ruling|grants?|denies?|rejects?|delays?|extends?|agrees?|reaches?|announces?|confirms?|reveals?|exposes?|sparks?|triggers?|says?|said|tells?|told|asks?|asked|to|in|on|at|for|with|over|after|amid|from|into|near|by|as|vs|is|are|was|were|has|have|had|will|may|can|could|should|not|no|new|set|get|got|sees?|seen|gets?|makes?|made|takes?|took|gives?|gave|moves?|holds?|keeps?|leads?|ends?|begins?|starts?|stops?|sues?|sells?|sold|buys?|bought|pays?|paid|earns?|grows?|grew|adds?|slashes?|boosts?|lifts?|pushes?|pulls?)\b/i;
 
@@ -123,7 +135,11 @@ export function isValidEditorialNewsItem(
   item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string; source?: string }
 ): boolean {
   if (!isEnglishOnlyItem(item)) return false;
-  if (item.source && PAID_PR_WIRE_REGEX.test(item.source)) {
+  if (
+    item.source &&
+    (PAID_PR_WIRE_REGEX.test(item.source) ||
+      BLOCKED_NON_AUTHENTIC_SOURCE_REGEX.test(item.source))
+  ) {
     return false;
   }
   if (PAID_PR_WIRE_REGEX.test(item.title || '') || PAID_PR_WIRE_REGEX.test(item.summary || '')) {
@@ -131,7 +147,17 @@ export function isValidEditorialNewsItem(
   }
   const stripped = stripTrailingPublisherSuffix(item.title || '');
   if (stripped.length < 22) return false;
-  if (ROUTINE_MICRO_FILING_REGEX.test(stripped) || ROUTINE_MICRO_FILING_REGEX.test(item.title || '')) {
+  if (
+    ROUTINE_MICRO_FILING_REGEX.test(stripped) ||
+    ROUTINE_MICRO_FILING_REGEX.test(item.title || '') ||
+    CELEBRITY_GOSSIP_HEADLINE_REGEX.test(stripped) ||
+    CELEBRITY_GOSSIP_HEADLINE_REGEX.test(item.title || '') ||
+    CELEBRITY_GOSSIP_HEADLINE_REGEX.test(item.summary || '') ||
+    AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX.test(stripped) ||
+    AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX.test(item.title || '') ||
+    RAW_SOCIAL_LEAK_REGEX.test(stripped) ||
+    RAW_SOCIAL_LEAK_REGEX.test(item.title || '')
+  ) {
     return false;
   }
   const words = stripped.split(/\s+/).filter(Boolean);
@@ -331,9 +357,9 @@ export function getPublisherMeta(source: string): PublisherMeta {
       labelColor: '#CBD5E1',
     };
   }
-  if (s.includes('hacker news') || s.includes('inc42')) {
+  if (s.includes('inc42')) {
     return {
-      canonicalKey: s.includes('inc42') ? 'inc42' : 'hacker-news',
+      canonicalKey: 'inc42',
       dotColor: '#F97316',
       borderColor: 'rgba(249, 115, 22, 0.32)',
       bgTint: 'rgba(249, 115, 22, 0.07)',
@@ -1195,7 +1221,7 @@ const SIGNAL_TAG_RULES: { tag: SignalTag; regex: RegExp }[] = [
   {
     tag: 'EARNINGS',
     regex:
-      /\b(q1|q2|q3|q4|quarterly results|net profit|ebitda|revenue|pat|dividend|guidance|earnings)\b/i,
+      /\b(quarterly results|q[1-4]\s+(?:results|profit|earnings|net)|net profit|ebitda|pat|eps|dividend declared|earnings beat|earnings miss|fy\d{2,4}\s+results)\b/i,
   },
   {
     tag: 'M&A / IPO',
@@ -1210,7 +1236,7 @@ const SIGNAL_TAG_RULES: { tag: SignalTag; regex: RegExp }[] = [
   {
     tag: 'JUDICIAL',
     regex:
-      /\b(supreme court|high court|constitution bench|cji|nclt|nclat|sat|verdict|stays|quashes)\b/i,
+      /\b(supreme court|high court|constitution bench|cji|nclt|nclat|securities appellate tribunal|verdict|court stays|sc stays|hc stays|stay order|quashes|bail plea|contempt of court)\b/i,
   },
   {
     tag: 'GEOPOLITICS',

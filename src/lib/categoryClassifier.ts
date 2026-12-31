@@ -49,7 +49,7 @@ const HARD_LOCKED_FEED_IDS = new Map<string, PrimaryDeskCategory>([
 const HARD_LOCKED_SOURCE_MAP: { pattern: RegExp; category: PrimaryDeskCategory; subCategory?: string }[] = [
   { pattern: /\b(sebi official|rbi official)\b/i, category: 'india_markets' },
   { pattern: /\bespncricinfo\b/i, category: 'sports' },
-  { pattern: /\b(variety|hollywood reporter|bollywood hungama|pinkvilla)\b/i, category: 'entertainment' },
+  { pattern: /\b(variety|hollywood reporter)\b/i, category: 'entertainment' },
   { pattern: /\b(phys\.org|space\.com|sciencedaily)\b/i, category: 'science' },
 ];
 
@@ -90,7 +90,7 @@ const DOMESTIC_CIVIC_SIGNAL_REGEX =
 
 // --- Weighted Term Tables ---
 const ENTERTAINMENT_STRONG_REGEX =
-  /\b(bollywood|hollywood|tollywood|kollywood|mollywood|box office|filmfare|oscars?|cannes|imdb|pinkvilla|showbiz|ott release|theatrical release|movie review|film festival|web series|netflix|prime video|jiohotstar|jiocinema|architecture biennale|art exhibition|literature festival|museum exhibition|golden lion|soundtrack|music video)\b/i;
+  /\b(bollywood|hollywood|tollywood|kollywood|mollywood|box office|filmfare|oscars?|cannes|imdb|showbiz|ott release|theatrical release|movie review|film festival|web series|netflix|prime video|jiohotstar|jiocinema|architecture biennale|art exhibition|literature festival|museum exhibition|golden lion|soundtrack|music video)\b/i;
 
 const ENTERTAINMENT_CONTEXT_REGEX =
   /\b(cinema|trailer|teaser|actor|actress|celebrity|blockbuster|premiere|movies?|films?|soundtrack|starring|biopic)\b/i;
@@ -108,10 +108,10 @@ const GLOBAL_BUSINESS_STRONG_REGEX =
   /\b(wall street|s&p\s*500|nasdaq|dow jones|federal reserve|fomc|fed rate|treasury yields?|ecb|european central bank|bank of japan|boj|bank of england|boe|brent crude|wti crude|opec|imf|world bank|ftse|nikkei|hang seng|dax|cac 40|eurozone)\b/i;
 
 const SHARED_FINANCE_REGEX =
-  /\b(quarterly results|net profit|ebitda|dividend|buyback|ipo|qip|fpo|inflation|cpi|wpi|gdp|central bank|tariffs?|bonds?|stock market|stocks?|equities|shares?|blue[-\s]+chip|chip stocks?|earnings|guidance|revenue|mergers?|acquisitions?|block deal|interest rates?|bond yields?)\b/i;
+  /\b(quarterly results|net profit|ebitda|dividend|buyback|ipo|qip|fpo|inflation|cpi|wpi|gdp|central bank|tariffs?|bonds?|stock market|stocks?|equities|shares?|blue[-\s]+chip|chip stocks?|earnings|guidance|revenue|mergers?|acquisitions?|block deal|interest rates?|bond yields?|amalgamation|demerger|record date|scheme of arrangement|rights issue|open offer|preferential issue|stock split|bonus issue)\b/i;
 
 const POLITICS_STRONG_REGEX =
-  /\b(lok sabha|rajya sabha|parliament|election commission|supreme court|high court|constitution bench|union cabinet|prime minister|chief minister|governor|assembly polls?|by-election|pib|bill passed|ordinance|bjp|congress party|indian national congress|dmk|aiadmk|aap|tmc|cpi\(m\)|nda|india bloc|opposition|mp|mla|parliamentary|poll campaign|voter turnout)\b/i;
+  /\b(lok sabha|rajya sabha|parliament|election commission|supreme court|high court|constitution bench|union cabinet|prime minister|chief minister|governor|assembly polls?|by-election|pib|bill passed|ordinance|bjp|congress party|indian national congress|dmk|aiadmk|aap|tmc|cpi\(m\)|nda|india bloc|opposition|mp|mla|parliamentary|poll campaign|voter turnout|delimitation|delimit\s+panel|panel\s+chairman|commission\s+chairman|takes\s+charge\s+as|ias\s+officer|ips\s+officer|cabinet\s+secretary|chief\s+secretary)\b/i;
 
 const WORLD_STRONG_REGEX =
   /\b(ukraine|russia|kremlin|gaza|israel|idf|hamas|hezbollah|iran|tehran|pentagon|white house|state department|european union|nato|un security council|unsc|united nations|beijing|taiwan|tokyo|london|berlin|paris|moscow|kyiv|ceasefire|airstrike|airstrikes|embassy|foreigners|donald trump|joe biden|zelensky|vladimir putin|xi jinping|netanyahu|geopolitical)\b/i;
@@ -864,9 +864,14 @@ export function classifyStoryCategory(
     const { probs, confidence } = nbResult;
     const scale = confidence * 5.5;
     const blockEntSports = (hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic;
+    const combinedClean = `${cleanTitle} ${cleanSummary}`;
+    const hasSportsCue = SPORTS_STRONG_REGEX.test(combinedClean);
+    const hasScienceCue = SCIENCE_STRONG_REGEX.test(combinedClean);
     for (let c = 0; c < DESK_COUNT; c++) {
       const cat = DESK_ORDER[c];
       if (blockEntSports && (cat === 'entertainment' || cat === 'sports')) continue;
+      if (priorTopScore >= 5.0 && cat === 'sports' && !hasSportsCue) continue;
+      if (priorTopScore >= 5.0 && cat === 'science' && !hasScienceCue) continue;
       if (isBoxOfficeReport && cat === 'india_markets') continue;
       if (hasForeignNeighborNoIndia && cat === 'india') continue;
       scores[cat] += probs[c] * scale;
