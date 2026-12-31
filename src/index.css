@@ -475,10 +475,10 @@ html.theme-smooth-fallback nav {
   animation: wireTickerFlashPulse 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes wireFreshArrivalEnter {
+@keyframes wireFreshRowEnter {
   0% {
-    opacity: 0.72;
-    transform: translate3d(0, -4px, 0);
+    opacity: 0.8;
+    transform: translate3d(0, -3px, 0);
   }
   100% {
     opacity: 1;
@@ -486,12 +486,58 @@ html.theme-smooth-fallback nav {
   }
 }
 
-@keyframes wireFreshArrivalSpineGlow {
+@keyframes wireFreshSurfaceWash {
   0% {
-    opacity: 0.95;
+    opacity: 0;
   }
-  60% {
+  8% {
+    opacity: 1;
+  }
+  42% {
     opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes wireFreshSpineHold {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.45);
+  }
+  5% {
+    opacity: 0.95;
+    transform: scaleY(1);
+  }
+  70% {
+    opacity: 0.52;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes wireFreshPipPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.55;
+  }
+}
+
+@keyframes wireFreshPipDissolve {
+  0% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 0.85;
   }
   100% {
     opacity: 0;
@@ -501,19 +547,51 @@ html.theme-smooth-fallback nav {
 .wire-fresh-arrival {
   position: relative;
   will-change: transform, opacity;
-  animation: wireFreshArrivalEnter 550ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: wireFreshRowEnter 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wire-fresh-arrival::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent-primary-soft) 0%, transparent 72%);
+  pointer-events: none;
+  z-index: 0;
+  will-change: opacity;
+  animation: wireFreshSurfaceWash 3400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+[data-mode="light"] .wire-fresh-arrival::before {
+  background: linear-gradient(90deg, var(--accent-primary-soft) 0%, transparent 64%);
 }
 
 .wire-fresh-arrival::after {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  width: 3px;
+  width: 2.5px;
   border-radius: 3px;
   background-color: var(--accent-primary);
   pointer-events: none;
-  will-change: opacity;
-  animation: wireFreshArrivalSpineGlow 1400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  z-index: 2;
+  transform-origin: center top;
+  will-change: opacity, transform;
+  animation: wireFreshSpineHold 9800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wire-fresh-pip {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background-color: var(--accent-primary);
+  flex-shrink: 0;
+  vertical-align: middle;
+  pointer-events: none;
+  will-change: opacity, transform;
+  animation: wireFreshPipPulse 1600ms ease-in-out 4,
+    wireFreshPipDissolve 9800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* 120 FPS Collapsible #topic-spike-bar & Static Crisp Active Glow Ring */
@@ -558,8 +636,13 @@ html.theme-smooth-fallback nav {
 html.theme-transitioning .spike-bar-collapse,
 html.theme-transitioning .spike-bar-inner,
 html.theme-transitioning #topic-spike-bar .spike-pill,
-html.theme-transitioning .mobile-sticky-shell {
+html.theme-transitioning .mobile-sticky-shell,
+html.theme-transitioning .wire-fresh-arrival,
+html.theme-transitioning .wire-fresh-arrival::before,
+html.theme-transitioning .wire-fresh-arrival::after,
+html.theme-transitioning .wire-fresh-pip {
   transition: none !important;
+  animation-play-state: paused !important;
 }
 
 .mobile-sticky-shell {
@@ -661,7 +744,9 @@ html.theme-transitioning .mobile-sticky-shell {
   .wire-ticker-flash-up,
   .wire-ticker-flash-down,
   .wire-fresh-arrival,
+  .wire-fresh-arrival::before,
   .wire-fresh-arrival::after,
+  .wire-fresh-pip,
   .wire-popover-enter,
   .wire-sheet-enter,
   .wire-backdrop-enter,
@@ -669,6 +754,7 @@ html.theme-transitioning .mobile-sticky-shell {
     animation: none !important;
     transform: none !important;
   }
+  .wire-fresh-arrival::before,
   .wire-fresh-arrival::after {
     opacity: 0 !important;
   }

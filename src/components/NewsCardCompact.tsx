@@ -76,12 +76,13 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+        <div className="relative z-[1] flex flex-col md:flex-row md:items-start justify-between gap-3">
           {/* Main Content */}
           <div className="flex-1 space-y-1.5 min-w-0">
             {/* Meta Rail (Plus Jakarta Sans + Uppercase Montserrat Badges) */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <span className="font-body font-semibold tabular-nums text-[var(--text-primary)] text-[11px] sm:text-xs whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 font-body font-semibold tabular-nums text-[var(--text-primary)] text-[11px] sm:text-xs whitespace-nowrap">
+                {isFreshArrival && <span className="wire-fresh-pip" aria-label="New dispatch" />}
                 {istTime}
               </span>
 

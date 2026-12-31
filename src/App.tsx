@@ -116,7 +116,7 @@ function loadMobileTickerPref(): boolean {
 const MAX_CACHED_RIVER_ITEMS = 250;
 const MAX_CLIENT_RIVER_ITEMS = 8000;
 const MAX_SAVED_SNAPSHOTS = 200;
-const DELTA_POLL_INTERVAL_MS = 20000;
+const DELTA_OVERLAP_MS = 3 * 60 * 1000;
 
 function loadFloodGuardPref(): boolean {
   if (typeof window === 'undefined') return false;
@@ -672,6 +672,44 @@ export default function App() {
   const [sseReconnectNonce, setSseReconnectNonce] = useState<number>(0);
   const [isWakeRefreshing, setIsWakeRefreshing] = useState<boolean>(false);
   const lastSuccessfulFetchAtRef = useRef<number>(0);
+  const serverCursorMsRef = useRef<number>(0);
+  const serverBootIdRef = useRef<string>('');
+  const lastUserInteractionAtRef = useRef<number>(Date.now());
+
+  // Throttled user activity tracker for adaptive 10s / 15s / 25s polling cadence
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let lastWriteMs = Date.now();
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastWriteMs >= 5000) {
+        lastWriteMs = now;
+        lastUserInteractionAtRef.current = now;
+      }
+    };
+    window.addEventListener('pointerdown', recordActivity, { passive: true });
+    window.addEventListener('keydown', recordActivity, { passive: true });
+    window.addEventListener('scroll', recordActivity, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', recordActivity);
+      window.removeEventListener('keydown', recordActivity);
+      window.removeEventListener('scroll', recordActivity);
+    };
+  }, []);
+
+  const getAdaptivePollIntervalMs = useCallback((): number => {
+    const now = Date.now();
+    const istDate = new Date(now + 330 * 60 * 1000);
+    const day = istDate.getUTCDay();
+    const istMinutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+    const isNseMarketHours =
+      day >= 1 && day <= 5 && istMinutes >= 9 * 60 && istMinutes <= 15 * 60 + 45;
+    const idleMs = now - lastUserInteractionAtRef.current;
+
+    if (idleMs > 8 * 60 * 1000) return 25000;
+    if (isNseMarketHours || idleMs < 3 * 60 * 1000) return 10000;
+    return 15000;
+  }, []);
   const activeFetchAbortRef = useRef<AbortController | null>(null);
   const wakeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFetchMetaRef = useRef<{ sourceHealth?: SourceHealthEntry[]; itemCount: number } | null>(
@@ -699,7 +737,7 @@ export default function App() {
         }
         return changed ? next : prev;
       });
-    }, 2500);
+    }, 10000);
     freshArrivalTimersRef.current.add(timer);
   }, []);
 
@@ -1064,11 +1102,20 @@ export default function App() {
             : 0;
         const params = new URLSearchParams();
         if (sinceMs > 0) params.set('since', String(sinceMs));
+        if (useDelta && serverCursorMsRef.current > 0) {
+          params.set('cursor', String(serverCursorMsRef.current));
+          if (serverBootIdRef.current) {
+            params.set('boot', serverBootIdRef.current);
+          }
+        }
         if (wakeMode !== false) {
           params.set('wake', '1');
           params.set('stage', wakeMode);
+          params.set('_t', String(Date.now()));
+        } else {
+          // 8-second edge coalescing bucket for routine adaptive polls
+          params.set('_b', String(Math.floor(Date.now() / 8000)));
         }
-        params.set('_t', String(Date.now()));
         const endpoint = `/api/news/river?${params.toString()}`;
 
         const res = await fetch(endpoint, {
@@ -1098,6 +1145,12 @@ export default function App() {
 
         if (data?.success && Array.isArray(data.items)) {
           lastSuccessfulFetchAtRef.current = Date.now();
+          if (typeof data.serverCursorMs === 'number' && Number.isFinite(data.serverCursorMs)) {
+            serverCursorMsRef.current = data.serverCursorMs;
+          }
+          if (typeof data.serverBootId === 'string' && data.serverBootId.length > 0) {
+            serverBootIdRef.current = data.serverBootId;
+          }
           lastFetchMetaRef.current = {
             sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
             itemCount: data.items.length,
@@ -1647,19 +1700,35 @@ export default function App() {
     };
   }, [isAutoStreaming, transportMode, markFreshArrivals, sseReconnectNonce]);
 
-  // 20-Second Lightweight Delta Poll when in serverless 'poll' mode or while SSE is disconnected
+  // Adaptive 10s (NSE/active) / 15s (normal) / 25s (idle >8m) self-scheduling delta poll
   useEffect(() => {
     if (!isAutoStreaming) return;
     if (transportMode === 'sse' && isSseConnected) return;
 
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void fetchRiverSnapshot(true, true, false, 2 * 60 * 1000);
-      }
-    }, DELTA_POLL_INTERVAL_MS);
+    let cancelled = false;
+    let timerId: number | null = null;
 
-    return () => clearInterval(interval);
-  }, [isAutoStreaming, transportMode, isSseConnected, fetchRiverSnapshot]);
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delayMs = getAdaptivePollIntervalMs();
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState === 'visible') {
+          void fetchRiverSnapshot(true, true, false, DELTA_OVERLAP_MS);
+        }
+        scheduleNext();
+      }, delayMs);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [isAutoStreaming, transportMode, isSseConnected, fetchRiverSnapshot, getAdaptivePollIntervalMs]);
 
   // Auto 2-Minute Full Sync when tab is visible
   useEffect(() => {

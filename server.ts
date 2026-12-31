@@ -162,15 +162,33 @@ app.get('/api/news/river', async (req, res) => {
       }
     }
 
+    const rawCursor = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+    let clientCursorMs: number | undefined;
+    if (rawCursor && /^\d{10,15}$/.test(rawCursor)) {
+      const parsedCursor = Number(rawCursor);
+      if (Number.isSafeInteger(parsedCursor) && parsedCursor > 0) {
+        clientCursorMs = parsedCursor;
+      }
+    }
+
+    const rawBoot = typeof req.query.boot === 'string' ? req.query.boot.trim() : '';
+    const clientBootId = rawBoot && /^[a-z0-9]{1,32}$/i.test(rawBoot) ? rawBoot : undefined;
+
     const isWake = req.query.wake === '1';
     const wakeStage: 'instant' | 'blitz' = req.query.stage === 'instant' ? 'instant' : 'blitz';
-    const payload = await getRiverPayload(sinceMs, isWake, wakeStage);
+    const payload = await getRiverPayload(
+      sinceMs,
+      isWake,
+      wakeStage,
+      clientCursorMs,
+      clientBootId
+    );
     res.setHeader(
       'Cache-Control',
       isWake
         ? 'no-store'
         : sinceMs
-        ? 'public, s-maxage=15, stale-while-revalidate=60'
+        ? 'public, s-maxage=8, stale-while-revalidate=15'
         : 'public, s-maxage=45, stale-while-revalidate=120'
     );
     res.json(payload);

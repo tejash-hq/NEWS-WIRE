@@ -78,11 +78,12 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Fixed Terminal Columns on sm+: Time (72px) + Category (76px) */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
+        <div className="relative z-[1] flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
           <span
             title={fullIstTime}
-            className="font-body font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)] text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap"
+            className="inline-flex items-center font-body font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)] text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap"
           >
+            {isFreshArrival && <span className="wire-fresh-pip mr-1" aria-label="New dispatch" />}
             {compactTime}
           </span>
 
@@ -107,7 +108,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
         </div>
 
         {/* Column 3: Strict Aligned Headline Cell with Inline Priority Badges */}
-        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
+        <div className="relative z-[1] flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
           <div className="min-w-0 flex-1 flex items-center gap-1.5">
             {isFlash && (
               <span className="font-display inline-flex items-center gap-0.5 bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] font-extrabold px-1.5 py-0.5 rounded border border-[var(--accent-urgent-border)] uppercase text-[9px] shrink-0 leading-none">

@@ -4,7 +4,7 @@ import { NewsItem, ViewDensity } from '../types';
 import { NewsCardCompact } from './NewsCardCompact';
 import { NewsCardRich } from './NewsCardRich';
 import { NewsCardWire } from './NewsCardWire';
-import { TerminalWallView } from './TerminalWallView';
+import { TerminalWallView, isStoryFreshArrival } from './TerminalWallView';
 import { SwipeableRow } from './SwipeableRow';
 import { Radio, Clock, RotateCcw, Globe, CheckCheck } from 'lucide-react';
 import { formatISTTime } from '../lib/timeUtils';
@@ -333,6 +333,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
           onToggleBookmark={onToggleBookmark}
           onFilterSource={onFilterSource}
           activeSourceFilter={activeSourceFilter}
+          freshArrivalIds={freshArrivalIds}
         />
       ) : density === 'rich' ? (
         <div className="space-y-3">
@@ -361,7 +362,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                       onFilterSource={onFilterSource}
                       activeSourceFilter={activeSourceFilter}
                       isPlayingAudio={playingAudioId === item.id}
-                      isFreshArrival={freshArrivalIds?.has(item.id)}
+                      isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
                     />
                   </div>
                 ))}
@@ -392,7 +393,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                         onFilterSource={onFilterSource}
                         activeSourceFilter={activeSourceFilter}
                         isPlayingAudio={playingAudioId === item.id}
-                        isFreshArrival={freshArrivalIds?.has(item.id)}
+                        isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
                       />
                     </div>
                   );
@@ -423,7 +424,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                     onFilterSource={onFilterSource}
                     activeSourceFilter={activeSourceFilter}
                     isPlayingAudio={playingAudioId === item.id}
-                    isFreshArrival={freshArrivalIds?.has(item.id)}
+                    isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
                   />
                 </div>
               ))}
@@ -461,7 +462,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                     onToggleBookmark={onToggleBookmark}
                     onFilterSource={onFilterSource}
                     activeSourceFilter={activeSourceFilter}
-                    isFreshArrival={freshArrivalIds?.has(item.id)}
+                    isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
                   />
                 </SwipeableRow>
               </div>
@@ -497,7 +498,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                     onFilterSource={onFilterSource}
                     activeSourceFilter={activeSourceFilter}
                     isPlayingAudio={playingAudioId === item.id}
-                    isFreshArrival={freshArrivalIds?.has(item.id)}
+                    isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
                   />
                 </SwipeableRow>
               </div>

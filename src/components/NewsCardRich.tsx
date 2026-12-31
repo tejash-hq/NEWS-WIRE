@@ -89,7 +89,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
       >
         {/* Top Media Banner */}
         {imageUrl && (
-          <div className="relative h-40 w-full overflow-hidden bg-[var(--bg-elevated)]">
+          <div className="relative z-[1] h-40 w-full overflow-hidden bg-[var(--bg-elevated)]">
             <img
               src={imageUrl}
               alt={sanitizeNewsText(item.title)}
@@ -104,7 +104,8 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
 
             {/* Top Left Timestamp, FLASH & SURGE */}
             <div className="absolute top-2.5 left-2.5 right-20 flex flex-wrap items-center gap-1.5">
-              <span className="font-body font-semibold tabular-nums text-[11px] text-white bg-black/75 px-2 py-0.5 rounded border border-white/15">
+              <span className="inline-flex items-center font-body font-semibold tabular-nums text-[11px] text-white bg-black/75 px-2 py-0.5 rounded border border-white/15">
+                {isFreshArrival && <span className="wire-fresh-pip mr-1.5" aria-label="New dispatch" />}
                 {istTime}
               </span>
               {isFlash && (
@@ -149,7 +150,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
         )}
 
         {/* Content Body */}
-        <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+        <div className="relative z-[1] p-4 space-y-2.5 flex-1 flex flex-col justify-between">
           <div className="space-y-2">
             {/* Publisher + Category */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -192,7 +193,10 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
                 )}
               </button>
 
-              <span className="font-display font-extrabold text-[var(--text-muted)] uppercase text-[10px] tracking-wider">
+              <span className="inline-flex items-center gap-1.5 font-display font-extrabold text-[var(--text-muted)] uppercase text-[10px] tracking-wider">
+                {!imageUrl && isFreshArrival && (
+                  <span className="wire-fresh-pip" aria-label="New dispatch" />
+                )}
                 [{formatCategoryBadge(item.category)}]
               </span>
             </div>

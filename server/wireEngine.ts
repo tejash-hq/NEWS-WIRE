@@ -41,11 +41,34 @@ export const FEED_CHUNK_SIZE = 32;
 const INITIAL_SNAPSHOT_CAP = 1800;
 export const FEED_TIMEOUT_MS = 3800;
 const MAX_FEED_BYTES = 2 * 1024 * 1024; // 2 MB cap on fetched XML payloads
-const FAST_TIER_TTL_MS = 35 * 1000;
-const GENERAL_TIER_TTL_MS = 3 * 60 * 1000;
-const BACKGROUND_SYNC_INTERVAL_MS = 35 * 1000;
-const STALE_TRIGGER_MS = 35 * 1000;
+const HOT_RING_TTL_MS = 11 * 1000;
+const FAST_TIER_TTL_MS = 22 * 1000;
+const GENERAL_TIER_TTL_MS = 75 * 1000;
+const BACKGROUND_SYNC_INTERVAL_MS = 15 * 1000;
+const STALE_TRIGGER_MS = 15 * 1000;
+const FULL_SELF_HEAL_INTERVAL_MS = 90 * 1000;
 const PERSIST_DEBOUNCE_MS = 12 * 1000;
+
+const HOT_RING_FEED_IDS = new Set<string>([
+  'firehose-india-mkts-1h',
+  'firehose-india-corp-1h',
+  'firehose-global-mkts-1h',
+  'firehose-india-breaking-1h',
+  'firehose-tn-south-2h',
+  'firehose-world-breaking-1h',
+  'firehose-tech-ai-2h',
+  'nse-bse-wire',
+  'exchange-filings-wire',
+  'gnews-india-markets',
+  'gnews-india',
+  'mc-latest',
+  'mc-buzzing',
+  'livemint-markets',
+  'cnbctv18-market',
+  'et-markets-top',
+  'bloomberg-markets',
+  'reuters-business',
+]);
 
 const FAST_TIER_CATEGORIES = new Set<NewsCategory>([
   'india_markets',
@@ -194,6 +217,11 @@ const knownItemPublishedAt = new Map<string, string>();
 const undatedNewsItems = new WeakSet<NewsItem>();
 const batchDuplicateRatioPct = new WeakMap<NewsItem[], number>();
 
+// Monotonic server receipt watermark (zero wire bloat per item)
+const itemIngestedAtMs = new WeakMap<NewsItem, number>();
+let latestServerCursorMs = Date.now();
+const SERVER_BOOT_ID = Date.now().toString(36);
+
 interface DiskWireStore {
   savedAt: string;
   lastSyncTime: string | null;
@@ -241,6 +269,13 @@ function loadDiskStore(): void {
         .slice(0, MAX_RIVER_ITEMS);
 
       if (loadedLive.length > 0) {
+        const fallbackIngestMs = Date.now();
+        for (const loadedItem of loadedLive) {
+          itemIngestedAtMs.set(
+            loadedItem,
+            new Date(loadedItem.publishedAt).getTime() || fallbackIngestMs
+          );
+        }
         riverItems = loadedLive;
         hasLiveRssLoaded = true;
       }
@@ -612,7 +647,12 @@ function getEnabledCustomFeedConfigs(): FeedConfig[] {
     .map(toFeedConfig);
 }
 
-function getFeedCacheTtl(category: NewsCategory, tier?: 'fast' | 'general'): number {
+function getFeedCacheTtl(
+  category: NewsCategory,
+  tier?: 'fast' | 'general',
+  feedId?: string
+): number {
+  if (feedId && HOT_RING_FEED_IDS.has(feedId)) return HOT_RING_TTL_MS;
   if (tier === 'fast') return FAST_TIER_TTL_MS;
   if (tier === 'general') return GENERAL_TIER_TTL_MS;
   return FAST_TIER_CATEGORIES.has(category) ? FAST_TIER_TTL_MS : GENERAL_TIER_TTL_MS;
@@ -1071,6 +1111,11 @@ export function mergeIncomingItems(incoming: NewsItem[], isRealRssBatch = true):
   }
 
   if (uniqueNew.length > 0) {
+    const receiptMs = Math.max(Date.now(), latestServerCursorMs + 1);
+    latestServerCursorMs = receiptMs;
+    for (const item of uniqueNew) {
+      itemIngestedAtMs.set(item, receiptMs);
+    }
     riverItems = [...uniqueNew, ...riverItems]
       .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())
       .slice(0, MAX_RIVER_ITEMS);
@@ -1277,7 +1322,7 @@ async function fetchSingleFeedConfig(
     bypassTtl?: boolean;
   }
 ): Promise<NewsItem[]> {
-  const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier);
+  const ttlMs = getFeedCacheTtl(feedConfig.category, feedConfig.tier, feedConfig.id);
   const cached = feedMemoryCache.get(feedConfig.id);
   if (!forceRefresh && !options?.bypassTtl && cached && nowMs - cached.fetchedAt < ttlMs) {
     return cached.items.filter((item) => isEnglishOnlyItem(item));
@@ -1662,7 +1707,12 @@ export function fetchGoogleAndFreeNews(
   return activeSyncPromise;
 }
 
-export async function runTurboWakeBlitz(): Promise<number> {
+// 3-Ring rotating micro-sweep state (Hot 11s, Fast 22s, General 15-feed rotating slice)
+let lastHotSweepMs = 0;
+let lastFastSweepMs = 0;
+let generalRotationCursor = 0;
+
+export async function runAdaptiveRingSweep(): Promise<number> {
   if (activeSyncPromise) {
     await Promise.race([
       activeSyncPromise,
@@ -1673,21 +1723,104 @@ export async function runTurboWakeBlitz(): Promise<number> {
   if (activeBlitzPromise) {
     return activeBlitzPromise;
   }
-  activeBlitzPromise = executeGoogleAndFreeNewsSync(false, {
-    fastOnly: true,
-    skipDomainRecovery: true,
-    timeoutCapMs: 1800,
-    chunkSize: 32,
-  }).finally(() => {
+
+  activeBlitzPromise = (async () => {
+    const nowMs = Date.now();
+    const customFeeds = getEnabledCustomFeedConfigs();
+    const shouldSweepHot = nowMs - lastHotSweepMs >= HOT_RING_TTL_MS;
+    const shouldSweepFast = nowMs - lastFastSweepMs >= FAST_TIER_TTL_MS;
+
+    const selectedById = new Map<string, FeedConfig>();
+    const addFeed = (cfg: FeedConfig) => {
+      if (!selectedById.has(cfg.id)) selectedById.set(cfg.id, cfg);
+    };
+
+    if (shouldSweepHot) {
+      for (const cfg of customFeeds) addFeed(cfg);
+      for (const cfg of FREE_RSS_FEEDS) {
+        if (HOT_RING_FEED_IDS.has(cfg.id)) addFeed(cfg);
+      }
+      lastHotSweepMs = nowMs;
+    }
+
+    if (shouldSweepFast) {
+      const generalFeeds: FeedConfig[] = [];
+      for (const cfg of FREE_RSS_FEEDS) {
+        const isFast =
+          cfg.tier === 'fast' || FAST_TIER_CATEGORIES.has(cfg.category);
+        if (isFast) {
+          addFeed(cfg);
+        } else {
+          generalFeeds.push(cfg);
+        }
+      }
+      if (generalFeeds.length > 0) {
+        const sliceCount = Math.min(15, generalFeeds.length);
+        for (let k = 0; k < sliceCount; k++) {
+          addFeed(generalFeeds[(generalRotationCursor + k) % generalFeeds.length]);
+        }
+        generalRotationCursor = (generalRotationCursor + 15) % Math.max(1, generalFeeds.length);
+      }
+      lastFastSweepMs = nowMs;
+    }
+
+    const batch = Array.from(selectedById.values()).sort((a, b) => {
+      const la = feedConditionalMeta.get(a.id)?.avgLatencyMs ?? a.timeoutMs ?? FEED_TIMEOUT_MS;
+      const lb = feedConditionalMeta.get(b.id)?.avgLatencyMs ?? b.timeoutMs ?? FEED_TIMEOUT_MS;
+      return la - lb;
+    });
+
+    if (batch.length === 0) return 0;
+
+    const allFetchedItems: NewsItem[] = [];
+    const sweepOptions = {
+      skipDomainRecovery: true,
+      timeoutCapMs: 1650,
+    };
+
+    for (let i = 0; i < batch.length; i += FEED_CHUNK_SIZE) {
+      const chunk = batch.slice(i, i + FEED_CHUNK_SIZE);
+      const settled = await Promise.allSettled(
+        chunk.map((cfg) => fetchSingleFeedConfig(cfg, false, nowMs, '6h', sweepOptions))
+      );
+      const chunkItems: NewsItem[] = [];
+      for (const res of settled) {
+        if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+          chunkItems.push(...res.value);
+        }
+      }
+      if (chunkItems.length > 0) {
+        allFetchedItems.push(...chunkItems);
+        chunkItems.sort(
+          (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+        );
+        mergeIncomingItems(chunkItems, true);
+      }
+    }
+
+    lastSyncCompletedMs = Date.now();
+    lastSyncTime = formatISTTimestamp(new Date());
+    if (allFetchedItems.length > 0) {
+      schedulePersistStore();
+    }
+    return allFetchedItems.length;
+  })().finally(() => {
     activeBlitzPromise = null;
   });
+
   return activeBlitzPromise;
+}
+
+export async function runTurboWakeBlitz(): Promise<number> {
+  return runAdaptiveRingSweep();
 }
 
 export async function getRiverPayload(
   sinceMs?: number,
   isWake = false,
-  wakeStage: 'instant' | 'blitz' = 'blitz'
+  wakeStage: 'instant' | 'blitz' = 'blitz',
+  clientCursorMs?: number,
+  clientBootId?: string
 ) {
   const now = Date.now();
   const isDelta = typeof sinceMs === 'number' && Number.isFinite(sinceMs) && sinceMs > 0;
@@ -1700,20 +1833,32 @@ export async function getRiverPayload(
       chunkSize: 32,
     }).catch(() => {});
   } else if (isWake) {
-    if (wakeStage === 'blitz' && now - lastSyncCompletedMs > 12 * 1000) {
-      await runTurboWakeBlitz().catch(() => {});
+    if (wakeStage === 'blitz' && now - lastSyncCompletedMs > 10 * 1000) {
+      await runAdaptiveRingSweep().catch(() => {});
     }
-  } else if (IS_VERCEL && isDelta && now - lastSyncCompletedMs > 35 * 1000 && !activeSyncPromise) {
-    await runTurboWakeBlitz().catch(() => {});
+  } else if (IS_VERCEL && isDelta && now - lastSyncCompletedMs > 11 * 1000 && !activeSyncPromise) {
+    await runAdaptiveRingSweep().catch(() => {});
   } else if (!IS_VERCEL && now - lastSyncCompletedMs > STALE_TRIGGER_MS && !activeSyncPromise) {
-    fetchGoogleAndFreeNews(false).catch(() => {});
+    runAdaptiveRingSweep().catch(() => {});
   }
+
+  const sameServerInstance = Boolean(
+    clientBootId &&
+      clientBootId === SERVER_BOOT_ID &&
+      typeof clientCursorMs === 'number' &&
+      Number.isFinite(clientCursorMs) &&
+      clientCursorMs > 0
+  );
 
   const englishItems = riverItems.filter((item) => isEnglishOnlyItem(item));
   const filteredItems = isDelta
     ? englishItems.filter((item) => {
         const pubMs = new Date(item.publishedAt).getTime();
-        return !Number.isNaN(pubMs) && pubMs > sinceMs;
+        const isNewerPub = !Number.isNaN(pubMs) && pubMs > sinceMs;
+        if (sameServerInstance) {
+          return (itemIngestedAtMs.get(item) || 0) > clientCursorMs! || isNewerPub;
+        }
+        return isNewerPub;
       })
     : englishItems.slice(0, INITIAL_SNAPSHOT_CAP);
 
@@ -1723,6 +1868,8 @@ export async function getRiverPayload(
     totalCount: englishItems.length,
     delta: isDelta,
     serverMode: IS_VERCEL ? ('serverless' as const) : ('persistent' as const),
+    serverCursorMs: latestServerCursorMs,
+    serverBootId: SERVER_BOOT_ID,
     lastSyncTime,
     sourceHealth: Array.from(sourceHealthMap.values()),
     items: compactItemsForWire(filteredItems),
@@ -2311,6 +2458,10 @@ export function startPersistentBackgroundLoops(): void {
   fetchLiveMarketTicker(true).catch(() => {});
 
   setInterval(() => {
-    fetchGoogleAndFreeNews(false).catch((e) => console.log('Background RSS auto-sync note:', e?.message || e));
+    runAdaptiveRingSweep().catch((e) => console.log('Adaptive ring sweep note:', e?.message || e));
   }, BACKGROUND_SYNC_INTERVAL_MS);
+
+  setInterval(() => {
+    fetchGoogleAndFreeNews(false).catch((e) => console.log('Full self-heal sync note:', e?.message || e));
+  }, FULL_SELF_HEAL_INTERVAL_MS);
 }

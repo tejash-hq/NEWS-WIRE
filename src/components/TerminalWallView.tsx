@@ -108,6 +108,18 @@ function matchesColumnKey(item: NewsItem, colKey: WallColumnKey): boolean {
   }
 }
 
+export function isStoryFreshArrival(item: NewsItem, freshArrivalIds?: Set<string>): boolean {
+  if (!freshArrivalIds || freshArrivalIds.size === 0) return false;
+  if (freshArrivalIds.has(item.id)) return true;
+  const cluster = item.clusteredSources;
+  if (cluster && cluster.length > 0) {
+    for (let i = 0; i < cluster.length; i++) {
+      if (freshArrivalIds.has(cluster[i].id)) return true;
+    }
+  }
+  return false;
+}
+
 interface TerminalWallCardProps {
   item: NewsItem;
   isSelected: boolean;
@@ -115,6 +127,7 @@ interface TerminalWallCardProps {
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
+  isFreshArrival?: boolean;
 }
 
 const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
@@ -125,6 +138,7 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
     onToggleBookmark,
     onFilterSource,
     activeSourceFilter = 'all',
+    isFreshArrival = false,
   }) => {
     const istTime = formatISTTime(item.publishedAt, item.timestamp);
     const pubMeta = getPublisherMeta(item.source);
@@ -157,11 +171,12 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
           isSelected
             ? 'bg-[var(--bg-hover)]'
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
-        } ${leftSpineClass}`}
+        } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Top Meta Line */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-          <span className="font-body font-semibold tabular-nums text-[var(--text-primary)] whitespace-nowrap">
+        <div className="relative z-[1] flex flex-wrap items-center gap-1.5 text-[10px]">
+          <span className="inline-flex items-center gap-1.5 font-body font-semibold tabular-nums text-[var(--text-primary)] whitespace-nowrap">
+            {isFreshArrival && <span className="wire-fresh-pip" aria-label="New dispatch" />}
             {istTime}
           </span>
 
@@ -209,7 +224,7 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
 
         {/* 2-Line Montserrat Bold Headline */}
         <h4
-          className={`font-display text-xs sm:text-[13px] ${
+          className={`relative z-[1] font-display text-xs sm:text-[13px] ${
             isFlash || isSurge ? 'font-semibold' : 'font-medium'
           } text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words`}
         >
@@ -217,7 +232,7 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
         </h4>
 
         {/* Bottom Signal/Figure Chips & Quick Actions */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="relative z-[1] flex items-center justify-between gap-2 pt-0.5">
           <div className="flex flex-wrap items-center gap-1 min-w-0">
             {primarySignal && (
               <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] truncate">
@@ -283,6 +298,7 @@ interface WallColumnPaneProps {
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
+  freshArrivalIds?: Set<string>;
 }
 
 const WallColumnPane: React.FC<WallColumnPaneProps> = ({
@@ -296,6 +312,7 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
   onToggleBookmark,
   onFilterSource,
   activeSourceFilter,
+  freshArrivalIds,
 }) => {
   const [limit, setLimit] = useState<number>(INITIAL_COLUMN_LIMIT);
 
@@ -403,6 +420,7 @@ const WallColumnPane: React.FC<WallColumnPaneProps> = ({
               onToggleBookmark={onToggleBookmark}
               onFilterSource={onFilterSource}
               activeSourceFilter={activeSourceFilter}
+              isFreshArrival={isStoryFreshArrival(item, freshArrivalIds)}
             />
           ))
         )}
@@ -419,6 +437,7 @@ interface TerminalWallViewProps {
   onToggleBookmark: (id: string, e: React.MouseEvent) => void;
   onFilterSource?: (source: string) => void;
   activeSourceFilter?: string;
+  freshArrivalIds?: Set<string>;
 }
 
 export const TerminalWallView: React.FC<TerminalWallViewProps> = ({
@@ -429,6 +448,7 @@ export const TerminalWallView: React.FC<TerminalWallViewProps> = ({
   onToggleBookmark,
   onFilterSource,
   activeSourceFilter = 'all',
+  freshArrivalIds,
 }) => {
   const [columnKeys, setColumnKeys] =
     useState<[WallColumnKey, WallColumnKey, WallColumnKey]>(loadSavedWallColumns);
@@ -505,6 +525,7 @@ export const TerminalWallView: React.FC<TerminalWallViewProps> = ({
             onToggleBookmark={onToggleBookmark}
             onFilterSource={onFilterSource}
             activeSourceFilter={activeSourceFilter}
+            freshArrivalIds={freshArrivalIds}
           />
         ))}
       </div>
