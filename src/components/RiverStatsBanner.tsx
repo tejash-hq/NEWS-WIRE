@@ -108,7 +108,10 @@ export const RiverStatsBanner: React.FC<RiverStatsBannerProps> = ({
   const latestItem = items[0];
 
   const activeFeeds = sourceHealth.filter(
-    (s) => s.status === 'live' || s.status === 'failover'
+    (s) =>
+      s.status === 'live' ||
+      s.status === 'failover' ||
+      (s.status === 'stale' && s.itemCount > 0)
   ).length;
   const healedFeeds = sourceHealth.filter(
     (s) => s.healedViaLiveSearch || s.status === 'failover'

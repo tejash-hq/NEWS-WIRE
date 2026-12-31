@@ -302,6 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
     let failover = 0;
     let stale = 0;
     let error = 0;
+    let operational = 0;
     let hot = 0;
     let muted = 0;
     let trackedVolume = 0;
@@ -311,6 +312,14 @@ export const Header: React.FC<HeaderProps> = ({
       else if (s.status === 'failover') failover++;
       else if (s.status === 'stale') stale++;
       else if (s.status === 'error') error++;
+
+      if (
+        s.status === 'live' ||
+        s.status === 'failover' ||
+        (s.status === 'stale' && s.itemCount > 0)
+      ) {
+        operational++;
+      }
 
       if (s.freshnessTier === 'hot') hot++;
 
@@ -326,6 +335,7 @@ export const Header: React.FC<HeaderProps> = ({
       failover,
       stale,
       error,
+      operational,
       hot,
       muted,
       trackedVolume: trackedVolume || totalRiverCount,
@@ -679,7 +689,7 @@ export const Header: React.FC<HeaderProps> = ({
               <Server className="w-3 h-3 text-[var(--accent-primary)]" />
               <span>SOURCES</span>
               <span className="font-body font-semibold tabular-nums text-[10px] px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--accent-positive)]">
-                {healthCounts.live + healthCounts.failover}/{healthCounts.total || '—'}
+                {healthCounts.operational}/{healthCounts.total || '—'}
               </span>
               {mutedSources.length > 0 && (
                 <span className="font-body font-semibold tabular-nums text-[10px] text-[var(--accent-warning)]">
@@ -1913,7 +1923,7 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <Server className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                   <span>
-                    SOURCES ({healthCounts.live + healthCounts.failover}/{healthCounts.total})
+                    SOURCES ({healthCounts.operational}/{healthCounts.total})
                   </span>
                 </button>
               </div>

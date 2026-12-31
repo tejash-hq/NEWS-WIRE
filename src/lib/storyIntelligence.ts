@@ -39,6 +39,12 @@ const REGIONAL_LANGUAGE_BULLETIN_REGEX =
 const SCHEDULE_INDEX_STUB_REGEX =
   /\b(full\s+(?:fbs|nfl|nba|ipl|match)\s+schedule|tv\s+schedule|weather\s+forecast\s+for|horoscope\s+today|daily\s+crossword|wordle\s+hints?)\b/i;
 
+const PAID_PR_WIRE_REGEX =
+  /\b(pr\s*newswire|prnewswire|business\s*wire|businesswire|globenewswire|globe\s+newswire|accesswire|ein\s*presswire|einpresswire|prweb|prlog|newsfile|cision|openpr|newsvoir|vmpl|pnn|smpl|india\s+pr\s+distribution|pr\s+distribution|paid\s+press\s+release|press\s+release\s+wire|brand\s*wire|brand\s+connect|sponsored\s+content|partner\s+content|ani\s+pr|pti\s+pr)\b/i;
+
+const ROUTINE_MICRO_FILING_REGEX =
+  /\b(loss\s+of\s+share\s+certificates?|duplicate\s+share\s+certificates?|issue\s+of\s+duplicate\s+share|closure\s+of\s+trading\s+window|trading\s+window\s+closure|intimation\s+of\s+board\s+meeting|outcome\s+of\s+board\s+meeting|postal\s+ballot\s+notice|scrutinizer'?s?\s+report|corrigendum\s+to\s+notice|newspaper\s+(?:publication|advertisement)|reg(?:ulation|\.)?\s*30\b|reg(?:ulation|\.)?\s*39\s*\(3\)|investor\s+presentation|earnings\s+call\s+transcript|schedule\s+of\s+analyst|analyst\s*\/?\s*institutional\s+investor\s+meet|esop\s+allotment|allotment\s+of\s+esop|record\s+date\s+intimation|agm\s*\/?\s*egm\s+notice|compliance\s+certificate|secretarial\s+compliance|shareholding\s+pattern|statement\s+of\s+deviation|related\s+party\s+transactions?)\b/i;
+
 const ACTION_OR_CONNECTOR_CUE_REGEX =
   /\b(wins?|loses?|lost|beats?|cuts?|hikes?|raises?|drops?|falls?|fell|jumps?|surges?|soars?|slumps?|dives?|plunges?|rises?|rose|hits?|tops?|sets?|bans?|approves?|clears?|launches?|unveils?|opens?|closes?|halted?|halts?|dies|dead|killed|kills|warns?|urges?|vows?|calls?|backs?|blocks?|seeks?|plans?|eyes?|signs?|seals?|reports?|posts?|nets?|misses?|flags?|probes?|arrests?|held|charged?|faces?|joins?|exits?|quits?|steps|named|elected|ordered|orders?|rules?|ruling|grants?|denies?|rejects?|delays?|extends?|agrees?|reaches?|announces?|confirms?|reveals?|exposes?|sparks?|triggers?|says?|said|tells?|told|asks?|asked|to|in|on|at|for|with|over|after|amid|from|into|near|by|as|vs|is|are|was|were|has|have|had|will|may|can|could|should|not|no|new|set|get|got|sees?|seen|gets?|makes?|made|takes?|took|gives?|gave|moves?|holds?|keeps?|leads?|ends?|begins?|starts?|stops?|sues?|sells?|sold|buys?|bought|pays?|paid|earns?|grows?|grew|adds?|slashes?|boosts?|lifts?|pushes?|pulls?)\b/i;
 
@@ -114,11 +120,20 @@ function hasEditorialInformationDensity(strippedTitle: string): boolean {
 }
 
 export function isValidEditorialNewsItem(
-  item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string }
+  item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string; source?: string }
 ): boolean {
   if (!isEnglishOnlyItem(item)) return false;
+  if (item.source && PAID_PR_WIRE_REGEX.test(item.source)) {
+    return false;
+  }
+  if (PAID_PR_WIRE_REGEX.test(item.title || '') || PAID_PR_WIRE_REGEX.test(item.summary || '')) {
+    return false;
+  }
   const stripped = stripTrailingPublisherSuffix(item.title || '');
   if (stripped.length < 22) return false;
+  if (ROUTINE_MICRO_FILING_REGEX.test(stripped) || ROUTINE_MICRO_FILING_REGEX.test(item.title || '')) {
+    return false;
+  }
   const words = stripped.split(/\s+/).filter(Boolean);
   if (words.length < 4) return false;
   if (ACADEMIC_JOB_PREFIX_REGEX.test(stripped) || ACADEMIC_JOB_BOARD_REGEX.test(stripped)) {
@@ -1162,6 +1177,8 @@ interface StoryCluster {
   anchors: Set<string>;
   publishedMs: number;
   sourcesMap: Map<string, ClusteredSource>;
+  distinctPubKeys: Set<string>;
+  hasClonedCentroid?: boolean;
 }
 
 const SIGNAL_TAG_RULES: { tag: SignalTag; regex: RegExp }[] = [
@@ -1286,6 +1303,123 @@ export function extractMacroFigures(title: string, summary: string = ''): string
   }
 
   return results;
+}
+
+interface ParsedComparableFigures {
+  quarters: Set<string>;
+  fiscalYears: Set<string>;
+  inrCr: number[];
+  usdMagMillions: number[];
+  bps: number[];
+  pct: number[];
+}
+
+function parseComparableFigures(figs: string[]): ParsedComparableFigures {
+  const parsed: ParsedComparableFigures = {
+    quarters: new Set(),
+    fiscalYears: new Set(),
+    inrCr: [],
+    usdMagMillions: [],
+    bps: [],
+    pct: [],
+  };
+  for (let i = 0; i < figs.length; i++) {
+    const raw = figs[i].trim();
+    if (!raw) continue;
+    const upper = raw.toUpperCase().replace(/\s+/g, ' ');
+
+    if (/^Q[1-4]$/.test(upper)) {
+      parsed.quarters.add(upper);
+      continue;
+    }
+    const fyMatch = /^FY\s?(\d{2,4})$/.exec(upper);
+    if (fyMatch) {
+      const yr = fyMatch[1].length === 4 ? fyMatch[1].slice(2) : fyMatch[1];
+      parsed.fiscalYears.add(`FY${yr}`);
+      continue;
+    }
+    const bpsMatch = /^(\d+(?:\.\d+)?)\s*BPS$/.exec(upper);
+    if (bpsMatch) {
+      const val = parseFloat(bpsMatch[1]);
+      if (Number.isFinite(val)) parsed.bps.push(val);
+      continue;
+    }
+    const inrMatch = /^₹\s*([\d,]+(?:\.\d+)?)\s*(LAKH CR|CR)$/.exec(upper);
+    if (inrMatch) {
+      const num = parseFloat(inrMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(num)) {
+        const val = inrMatch[2] === 'LAKH CR' ? num * 100000 : num;
+        parsed.inrCr.push(val);
+      }
+      continue;
+    }
+    const usdMatch = /^\$\s*([\d,]+(?:\.\d+)?)\s*([KMBT])$/.exec(upper);
+    if (usdMatch) {
+      const num = parseFloat(usdMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(num)) {
+        const unit = usdMatch[2];
+        const mult = unit === 'T' ? 1_000_000 : unit === 'B' ? 1_000 : unit === 'M' ? 1 : 0.001;
+        parsed.usdMagMillions.push(num * mult);
+      }
+      continue;
+    }
+    const pctMatch = /^([+-]?\d+(?:\.\d+)?)%$/.exec(upper);
+    if (pctMatch) {
+      const val = parseFloat(pctMatch[1]);
+      if (Number.isFinite(val)) parsed.pct.push(val);
+    }
+  }
+  return parsed;
+}
+
+function differsByOver20Pct(a: number, b: number): boolean {
+  const denom = Math.max(Math.abs(a), Math.abs(b));
+  if (denom === 0) return false;
+  return Math.abs(a - b) / denom > 0.2;
+}
+
+function hasConflictingPrimaryFigures(figsA: string[], figsB: string[]): boolean {
+  if (!figsA || !figsB || figsA.length === 0 || figsB.length === 0) return false;
+  const a = parseComparableFigures(figsA);
+  const b = parseComparableFigures(figsB);
+
+  if (a.quarters.size > 0 && b.quarters.size > 0) {
+    let sharedQ = false;
+    for (const q of a.quarters) {
+      if (b.quarters.has(q)) {
+        sharedQ = true;
+        break;
+      }
+    }
+    if (!sharedQ) return true;
+  }
+
+  if (a.fiscalYears.size > 0 && b.fiscalYears.size > 0) {
+    let sharedFy = false;
+    for (const fy of a.fiscalYears) {
+      if (b.fiscalYears.has(fy)) {
+        sharedFy = true;
+        break;
+      }
+    }
+    if (!sharedFy) return true;
+  }
+
+  if (a.inrCr.length === 1 && b.inrCr.length === 1 && differsByOver20Pct(a.inrCr[0], b.inrCr[0])) {
+    return true;
+  }
+  if (
+    a.usdMagMillions.length === 1 &&
+    b.usdMagMillions.length === 1 &&
+    differsByOver20Pct(a.usdMagMillions[0], b.usdMagMillions[0])
+  ) {
+    return true;
+  }
+  if (a.bps.length === 1 && b.bps.length === 1 && differsByOver20Pct(a.bps[0], b.bps[0])) {
+    return true;
+  }
+
+  return false;
 }
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
@@ -1636,6 +1770,7 @@ export function processNewsRiver(
     const sourceEntryKey = `${pubKey}::${item.id}`;
 
     let matchedCluster: StoryCluster | null = null;
+    let matchedClusterIdx = -1;
     if (canCluster && tokens.size >= 2) {
       const candidateHits = new Map<number, number>();
       for (const token of indexTokens) {
@@ -1654,6 +1789,15 @@ export function processNewsRiver(
         if (!areClusterCategoriesCompatible(item.category, cluster.master.category)) continue;
         const maxWindowMs = Math.min(itemWindowMs, getClusterWindowMs(cluster.master.category));
         if (Math.abs(cluster.publishedMs - pubMs) > maxWindowMs) continue;
+        const masterIntel = clusterIntelMap.get(cluster);
+        if (
+          hasConflictingPrimaryFigures(
+            intel.extractedFigures,
+            masterIntel?.extractedFigures || []
+          )
+        ) {
+          continue;
+        }
         if (
           areHeadlinesSameStory(
             tokens,
@@ -1668,6 +1812,7 @@ export function processNewsRiver(
           )
         ) {
           matchedCluster = cluster;
+          matchedClusterIdx = clusterIdx;
           break;
         }
       }
@@ -1684,6 +1829,7 @@ export function processNewsRiver(
         publishedAt: item.publishedAt,
         isGoogleNews: item.isGoogleNews,
       });
+      const distinctPubKeys = new Set<string>([pubKey]);
       const newClusterIdx = clusters.length;
       const newCluster: StoryCluster = {
         master: item,
@@ -1691,6 +1837,8 @@ export function processNewsRiver(
         anchors,
         publishedMs: pubMs,
         sourcesMap,
+        distinctPubKeys,
+        hasClonedCentroid: false,
       };
       clusters.push(newCluster);
       clusterIntelMap.set(newCluster, intel);
@@ -1714,7 +1862,10 @@ export function processNewsRiver(
         matchedCluster.master.bookmarked = true;
       }
 
-      if (!matchedCluster.sourcesMap.has(sourceEntryKey)) {
+      const isNewSourceEntry = !matchedCluster.sourcesMap.has(sourceEntryKey);
+      const isDistinctPublisher = !matchedCluster.distinctPubKeys.has(pubKey);
+
+      if (isNewSourceEntry) {
         matchedCluster.sourcesMap.set(sourceEntryKey, {
           id: item.id,
           source: item.source,
@@ -1724,6 +1875,55 @@ export function processNewsRiver(
           publishedAt: item.publishedAt,
           isGoogleNews: item.isGoogleNews,
         });
+      }
+
+      // Bounded centroid token & anchor accretion for distinct canonical publishers
+      if (isDistinctPublisher) {
+        matchedCluster.distinctPubKeys.add(pubKey);
+        if (!matchedCluster.hasClonedCentroid) {
+          matchedCluster.tokens = new Set(matchedCluster.tokens);
+          matchedCluster.anchors = new Set(matchedCluster.anchors);
+          matchedCluster.hasClonedCentroid = true;
+        }
+
+        if (matchedCluster.tokens.size < 18) {
+          const idfCandidates: { tok: string; idf: number }[] = [];
+          for (const t of tokens) {
+            if (matchedCluster.tokens.has(t)) continue;
+            const idf = corpusIdf.get(t) ?? 0;
+            if (idf >= 2.2) {
+              idfCandidates.push({ tok: t, idf });
+            }
+          }
+          if (idfCandidates.length > 0) {
+            idfCandidates.sort((a, b) => b.idf - a.idf);
+            const maxAddTokens = Math.min(4, 18 - matchedCluster.tokens.size, idfCandidates.length);
+            for (let k = 0; k < maxAddTokens; k++) {
+              const newTok = idfCandidates[k].tok;
+              matchedCluster.tokens.add(newTok);
+              if (matchedClusterIdx >= 0 && !HUB_TOKENS.has(newTok)) {
+                let list = tokenToClusterIndices.get(newTok);
+                if (!list) {
+                  list = [];
+                  tokenToClusterIndices.set(newTok, list);
+                }
+                if (list.indexOf(matchedClusterIdx) === -1) {
+                  list.push(matchedClusterIdx);
+                }
+              }
+            }
+          }
+        }
+
+        if (matchedCluster.anchors.size < 12) {
+          let addedAnchors = 0;
+          for (const anc of anchors) {
+            if (matchedCluster.anchors.has(anc)) continue;
+            matchedCluster.anchors.add(anc);
+            addedAnchors++;
+            if (addedAnchors >= 3 || matchedCluster.anchors.size >= 12) break;
+          }
+        }
       }
     }
   }

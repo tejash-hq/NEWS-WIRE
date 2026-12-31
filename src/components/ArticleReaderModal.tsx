@@ -1035,7 +1035,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                 {!node.isOrigin && node.deltaInsight && (
                                   <span
                                     className={`font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded border max-w-full truncate ${
-                                      node.deltaInsight.kind === 'new_data'
+                                      node.deltaInsight.kind === 'reversal'
+                                        ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                                        : node.deltaInsight.kind === 'new_data'
                                         ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
                                         : node.deltaInsight.kind === 'new_angle'
                                         ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
@@ -1322,7 +1324,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                 {!entry.isOrigin && entry.deltaInsight && (
                                   <span
                                     className={`font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded border max-w-full truncate ${
-                                      entry.deltaInsight.kind === 'new_data'
+                                      entry.deltaInsight.kind === 'reversal'
+                                        ? 'bg-[var(--accent-urgent-soft)] text-[var(--accent-urgent)] border-[var(--accent-urgent-border)]'
+                                        : entry.deltaInsight.kind === 'new_data'
                                         ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
                                         : entry.deltaInsight.kind === 'new_angle'
                                         ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'

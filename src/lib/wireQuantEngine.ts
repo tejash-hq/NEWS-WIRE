@@ -11,6 +11,7 @@ import {
   getPublisherBayesianScoopScore,
   type PpmiGraph,
 } from './livingBrainEngine.js';
+import { reinforceCategoryClassifier } from './categoryClassifier.js';
 
 // Kick off non-blocking IndexedDB hydration (safe in both Window and Web Worker)
 void initLivingBrainFromIdb();
@@ -197,6 +198,38 @@ function isAsciiAlphaNum(code: number): boolean {
   return isAsciiLetter(code) || isAsciiDigit(code);
 }
 
+const HIGH_SIGNAL_SPIKE_BIGRAMS = new Set([
+  'repo rate',
+  'rate cut',
+  'rate hike',
+  'block deal',
+  'circuit breaker',
+  'price band',
+  'upper circuit',
+  'lower circuit',
+  'trade deficit',
+  'fiscal deficit',
+  'tariff hike',
+  'ceasefire talks',
+  'missile strike',
+  'red alert',
+]);
+
+function isBigramBreakPunctuation(code: number): boolean {
+  // : | — – - , . ? ;
+  return (
+    code === 58 ||
+    code === 124 ||
+    code === 8212 ||
+    code === 8211 ||
+    code === 45 ||
+    code === 44 ||
+    code === 46 ||
+    code === 63 ||
+    code === 59
+  );
+}
+
 function extractSpikeCandidates(rawTitle: string): { key: string; display: string }[] {
   const out: { key: string; display: string }[] = [];
   const seen = new Set<string>();
@@ -211,6 +244,16 @@ function extractSpikeCandidates(rawTitle: string): { key: string; display: strin
     out.push({ key: 'supremecourt', display: 'Supreme Court' });
   }
 
+  let bigramCount = 0;
+  let prevTok: {
+    lower: string;
+    key: string;
+    display: string;
+    isProperOrAcronym: boolean;
+    isStopword: boolean;
+    hasTrailingBreak: boolean;
+  } | null = null;
+
   let wordIdx = 0;
   let pos = 0;
   while (pos < len) {
@@ -223,12 +266,28 @@ function extractSpikeCandidates(rawTitle: string): { key: string; display: strin
     let end = pos;
     const currentWordIdx = wordIdx++;
 
+    // Detect punctuation immediately preceding this token
+    let hasLeadingBreak = false;
+    for (let k = wStart; k < end; k++) {
+      const cc = rawTitle.charCodeAt(k);
+      if (isAsciiAlphaNum(cc)) break;
+      if (isBigramBreakPunctuation(cc)) hasLeadingBreak = true;
+    }
+
     // Trim leading non-alphanumeric
     while (start < end && !isAsciiAlphaNum(rawTitle.charCodeAt(start))) start++;
-    if (end - start < 3) continue;
+    if (end - start < 2) {
+      prevTok = null;
+      continue;
+    }
 
+    const origEnd = end;
     // Trim trailing non-alphanumeric and possessive 's / ’s
     while (end > start && !isAsciiAlphaNum(rawTitle.charCodeAt(end - 1))) end--;
+    let hasTrailingBreak = false;
+    for (let k = end; k < origEnd; k++) {
+      if (isBigramBreakPunctuation(rawTitle.charCodeAt(k))) hasTrailingBreak = true;
+    }
     if (end - start >= 2) {
       const last = rawTitle.charCodeAt(end - 1);
       const prev = rawTitle.charCodeAt(end - 2);
@@ -238,7 +297,10 @@ function extractSpikeCandidates(rawTitle: string): { key: string; display: strin
       }
     }
     const clen = end - start;
-    if (clen < 3) continue;
+    if (clen < 2) {
+      prevTok = null;
+      continue;
+    }
 
     let allCaps = true;
     let hasUpperAfterFirst = false;
@@ -278,23 +340,74 @@ function extractSpikeCandidates(rawTitle: string): { key: string; display: strin
         hasNonLowerAlpha = true;
       }
     }
-    if (!hasLetter) continue;
+    if (!hasLetter) {
+      prevTok = null;
+      continue;
+    }
 
     const cleaned = rawTitle.slice(start, end);
     const lower = hasNonLowerAlpha
       ? cleaned.toLowerCase().replace(/[^a-z0-9]/g, '')
       : cleaned.toLowerCase();
-    if (lower.length < 3) continue;
-    if (SPIKE_STOPWORDS.has(lower)) continue;
+    if (lower.length < 2) {
+      prevTok = null;
+      continue;
+    }
 
     const isKnownAcronym = KNOWN_ACRONYMS.has(lower);
     const isAllCaps = allCaps && clen >= 2 && clen <= 6;
     const isMixedProper = firstIsUpper && hasLower && hasUpperAfterFirst && !hasNonLowerAlpha;
     const isCapitalized = firstIsUpper && allLowerAfterFirst && !hasNonLowerAlpha;
+    const isProperOrAcronym = isKnownAcronym || isAllCaps || isMixedProper || isCapitalized;
+    const isStopword = SPIKE_STOPWORDS.has(lower);
 
-    if (!isKnownAcronym && !isAllCaps && !isMixedProper && !isCapitalized) {
-      continue;
+    const tokenKey =
+      isKnownAcronym || isMixedProper || lower in KNOWN_DISPLAY_ACRONYMS
+        ? lower
+        : normalizeSimpleToken(lower);
+    const tokenDisplay =
+      KNOWN_DISPLAY_ACRONYMS[tokenKey] ||
+      (isAllCaps || isMixedProper ? cleaned : cleaned.charAt(0).toUpperCase() + cleaned.slice(1));
+
+    // Emit adjacent entity / high-signal macro-phrase bigram (capped at 4 per headline)
+    if (prevTok && !prevTok.hasTrailingBreak && !hasLeadingBreak && bigramCount < 4) {
+      const phraseLower = `${prevTok.lower} ${lower}`;
+      const isMacroCompound = HIGH_SIGNAL_SPIKE_BIGRAMS.has(phraseLower);
+      const isAdjacentEntity =
+        prevTok.isProperOrAcronym &&
+        isProperOrAcronym &&
+        !prevTok.isStopword &&
+        !isStopword &&
+        prevTok.lower.length >= 3 &&
+        lower.length >= 3;
+
+      if (isMacroCompound || isAdjacentEntity) {
+        const bgKey = isMacroCompound
+          ? `${prevTok.lower}_${lower}`
+          : `${prevTok.key}_${tokenKey}`;
+        const skipDuplicateSc = prevTok.lower === 'supreme' && lower === 'court';
+        if (!skipDuplicateSc && prevTok.lower !== lower && !seen.has(bgKey)) {
+          seen.add(bgKey);
+          const bgDisplay = isMacroCompound
+            ? `${prevTok.lower.charAt(0).toUpperCase() + prevTok.lower.slice(1)} ${lower.charAt(0).toUpperCase() + lower.slice(1)}`
+            : `${prevTok.display} ${tokenDisplay}`;
+          out.push({ key: bgKey, display: bgDisplay });
+          bigramCount++;
+        }
+      }
     }
+
+    prevTok = {
+      lower,
+      key: tokenKey || lower,
+      display: tokenDisplay,
+      isProperOrAcronym,
+      isStopword,
+      hasTrailingBreak,
+    };
+
+    if (clen < 3 || lower.length < 3 || isStopword) continue;
+    if (!isProperOrAcronym) continue;
     if (
       currentWordIdx === 0 &&
       !isKnownAcronym &&
@@ -305,18 +418,11 @@ function extractSpikeCandidates(rawTitle: string): { key: string; display: strin
       continue;
     }
 
-    const key =
-      isKnownAcronym || isMixedProper || lower in KNOWN_DISPLAY_ACRONYMS
-        ? lower
-        : normalizeSimpleToken(lower);
-
-    if (!key || key.length < 3 || SPIKE_STOPWORDS.has(key) || seen.has(key)) continue;
-    seen.add(key);
-
-    const display =
-      KNOWN_DISPLAY_ACRONYMS[key] ||
-      (isAllCaps || isMixedProper ? cleaned : cleaned.charAt(0).toUpperCase() + cleaned.slice(1));
-    out.push({ key, display });
+    if (!tokenKey || tokenKey.length < 3 || SPIKE_STOPWORDS.has(tokenKey) || seen.has(tokenKey)) {
+      continue;
+    }
+    seen.add(tokenKey);
+    out.push({ key: tokenKey, display: tokenDisplay });
   }
 
   return out;
@@ -353,8 +459,9 @@ export function computeTopicVelocitySpikes(
   const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
   const BUCKET_MS = 30 * 60 * 1000;
   const HOUR_MS = 60 * 60 * 1000;
-  const TAU_FAST_MS = 18 * 60 * 1000;
-  const LOOKBACK_MS = 12 * 60 * 1000;
+  const TAU_FAST_MS = 12 * 60 * 1000;
+  const TAU_SLOW_MS = 90 * 60 * 1000;
+  const LOOKBACK_MS = 10 * 60 * 1000;
   const FOURTEEN_MINUTES_MS = 14 * 60 * 1000;
   const ALPHA = 0.22;
   const ACTIVE_WINDOW_MIN_BUCKET = 22; // b=22..23 -> trailing 60 minutes
@@ -476,40 +583,56 @@ export function computeTopicVelocitySpikes(
     const activeRate = acc.activeWeight;
     const ewmaZScore = (activeRate - mu) / sigmaEff;
 
-    // Continuous-Time Hawkes Intensity Lambda(t) & 12-minute lookback momentum derivative
-    let lambdaNow = 0;
-    let lambdaPrev = 0;
+    // Dual-Kernel Multi-Scale Hawkes Intensity (12m fast shock vs 90m structural regime)
+    let lambdaFast = 0;
+    let lambdaSlow = 0;
+    let lambdaFastPrev = 0;
     let historicalWeightSum = 0;
     const evAges = acc.eventTimestampsMs;
     const evWeights = acc.eventWeights;
     for (let k = 0; k < evAges.length; k++) {
       const age = evAges[k];
       const w = evWeights[k];
-      lambdaNow += w * Math.exp(-age / TAU_FAST_MS);
+      lambdaFast += w * Math.exp(-age / TAU_FAST_MS);
+      lambdaSlow += w * Math.exp(-age / TAU_SLOW_MS);
       if (age >= LOOKBACK_MS) {
-        lambdaPrev += w * Math.exp(-(age - LOOKBACK_MS) / TAU_FAST_MS);
+        lambdaFastPrev += w * Math.exp(-(age - LOOKBACK_MS) / TAU_FAST_MS);
       }
       if (age > HOUR_MS) {
         historicalWeightSum += w;
       }
     }
 
-    const muBase = historicalWeightSum / 36.67;
-    const hawkesZ = (lambdaNow - muBase) / Math.max(0.48, Math.sqrt(muBase + 0.25));
-    const effectiveZ = Math.max(ewmaZScore, hawkesZ * 0.92);
+    const muBase = historicalWeightSum / 55;
+    const hawkesFastZ = (lambdaFast - muBase) / Math.max(0.45, Math.sqrt(muBase + 0.25));
+
+    // Poisson Deviance / Log-Likelihood Ratio (G²) burst statistic
+    const expectedRate = Math.max(mu, 0.35);
+    const g2 =
+      activeRate > expectedRate
+        ? 2 * (activeRate * Math.log(activeRate / expectedRate) - (activeRate - expectedRate))
+        : 0;
+    const zG2 = Math.sqrt(Math.max(0, g2));
+
+    const effectiveZ = Math.max(ewmaZScore, hawkesFastZ * 0.94, zG2 * 0.88);
     if (effectiveZ < 1.6) continue;
 
     let momentum: 'accelerating' | 'peaking' | 'cooling';
-    const accelRatio = (lambdaNow - lambdaPrev) / Math.max(0.5, lambdaPrev);
-    if (lambdaNow > lambdaPrev * 1.22 && lambdaNow - lambdaPrev >= 0.45 && accelRatio > 0) {
+    if (
+      lambdaFast > lambdaFastPrev * 1.18 &&
+      (lambdaFast - lambdaFastPrev >= 0.4 || lambdaFast > lambdaSlow * 0.72)
+    ) {
       momentum = 'accelerating';
-    } else if (lambdaNow < lambdaPrev * 0.82) {
+    } else if (
+      lambdaFast < lambdaFastPrev * 0.82 &&
+      lambdaFast < lambdaSlow * 0.42
+    ) {
       momentum = 'cooling';
     } else {
       momentum = 'peaking';
     }
 
-    const multiplier = activeRate / Math.max(mu, 0.35);
+    const multiplier = activeRate / expectedRate;
 
     // Choose best display casing by vote count (preferring acronyms/mixed case on ties)
     let bestDisplay = KNOWN_DISPLAY_ACRONYMS[normalizedKey] || normalizedKey;
@@ -540,7 +663,7 @@ export function computeTopicVelocitySpikes(
 
     const roundedZ = Math.round(effectiveZ * 10) / 10;
     const roundedMult = Math.round(multiplier * 10) / 10;
-    const roundedHawkes = Math.round(lambdaNow * 100) / 100;
+    const roundedHawkes = Math.round(lambdaFast * 100) / 100;
     const momentumFactor =
       momentum === 'accelerating' ? 1.18 : momentum === 'cooling' ? 0.88 : 1.0;
     const rankScore = effectiveZ * Math.log2(1 + distinctPublishers) * momentumFactor;
@@ -564,7 +687,53 @@ export function computeTopicVelocitySpikes(
   }
 
   scored.sort((a, b) => b.rankScore - a.rankScore);
-  return scored.slice(0, maxResults).map((s) => s.entry);
+
+  // Subsumed unigram deduplication: suppress single-word spikes subsumed by selected bigrams
+  const topPoolLimit = Math.min(scored.length, Math.max(maxResults * 3, 24));
+  const selectedBigrams: { parts: [string, string]; mentions: number }[] = [];
+  const prelimSelected: TopicSpikeEntry[] = [];
+
+  for (let i = 0; i < topPoolLimit && prelimSelected.length < maxResults; i++) {
+    const candidate = scored[i].entry;
+    const isBigram = candidate.normalizedKey.includes('_');
+    if (isBigram) {
+      const splitParts = candidate.normalizedKey.split('_');
+      if (splitParts.length === 2) {
+        const p0 = splitParts[0];
+        const p1 = splitParts[1];
+        // Drop any earlier unigram already subsumed by this bigram
+        for (let j = prelimSelected.length - 1; j >= 0; j--) {
+          const existing = prelimSelected[j];
+          if (
+            (existing.normalizedKey === p0 || existing.normalizedKey === p1) &&
+            existing.activeMentions <= candidate.activeMentions * 1.35
+          ) {
+            prelimSelected.splice(j, 1);
+          }
+        }
+        selectedBigrams.push({ parts: [p0, p1], mentions: candidate.activeMentions });
+      }
+      prelimSelected.push(candidate);
+      continue;
+    }
+
+    let isSubsumed = false;
+    for (let b = 0; b < selectedBigrams.length; b++) {
+      const bg = selectedBigrams[b];
+      if (
+        (bg.parts[0] === candidate.normalizedKey || bg.parts[1] === candidate.normalizedKey) &&
+        candidate.activeMentions <= bg.mentions * 1.35
+      ) {
+        isSubsumed = true;
+        break;
+      }
+    }
+    if (!isSubsumed) {
+      prelimSelected.push(candidate);
+    }
+  }
+
+  return prelimSelected.slice(0, maxResults);
 }
 
 // --- Shared lightweight tokenization for TextRank, BM25 & PPMI ---
@@ -1029,6 +1198,16 @@ export function recordUserStoryAffinity(
     extractedFigures: item.extractedFigures,
   };
   trainBanditOnline(banditItem, weight);
+
+  // Reinforce online Naive Bayes classifier from explicit positive user engagement
+  if (weight >= 0.8 && item.category && item.category !== 'all') {
+    reinforceCategoryClassifier(
+      item.title,
+      item.summary || '',
+      item.category,
+      Math.min(2.5, weight)
+    );
+  }
 }
 
 export function recordPublisherNegativeAffinity(sourceKey: string, weight = -3.0): void {

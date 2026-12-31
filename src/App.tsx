@@ -51,6 +51,7 @@ import {
   hydratePpmiGraphOnMain,
   mergeWorkerScoopStatsOnMain,
 } from './lib/livingBrainEngine';
+import { exportNbPriorsSnapshot } from './lib/categoryClassifier';
 import type {
   WireIntelWorkerRequest,
   WireIntelWorkerResponse,
@@ -1150,11 +1151,24 @@ export default function App() {
 
         if (data?.success && Array.isArray(data.items)) {
           lastSuccessfulFetchAtRef.current = Date.now();
-          if (typeof data.serverCursorMs === 'number' && Number.isFinite(data.serverCursorMs)) {
-            serverCursorMsRef.current = data.serverCursorMs;
-          }
           if (typeof data.serverBootId === 'string' && data.serverBootId.length > 0) {
+            if (serverBootIdRef.current && serverBootIdRef.current !== data.serverBootId) {
+              serverCursorMsRef.current =
+                typeof data.serverCursorMs === 'number' && Number.isFinite(data.serverCursorMs)
+                  ? data.serverCursorMs
+                  : 0;
+            } else if (
+              typeof data.serverCursorMs === 'number' &&
+              Number.isFinite(data.serverCursorMs)
+            ) {
+              serverCursorMsRef.current = data.serverCursorMs;
+            }
             serverBootIdRef.current = data.serverBootId;
+          } else if (
+            typeof data.serverCursorMs === 'number' &&
+            Number.isFinite(data.serverCursorMs)
+          ) {
+            serverCursorMsRef.current = data.serverCursorMs;
           }
           lastFetchMetaRef.current = {
             sourceHealth: Array.isArray(data.sourceHealth) ? data.sourceHealth : undefined,
@@ -1863,6 +1877,7 @@ export default function App() {
   // 1. Chronological Intelligence Pipelines (Off-main-thread Web Worker with sync fallback)
   const intelWorkerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef<number>(0);
+  const hasSentNbPriorsToWorkerRef = useRef<boolean>(false);
   const workerInFlightRef = useRef<boolean>(false);
   const workerPendingJobRef = useRef<{
     items: NewsItem[];
@@ -1921,12 +1936,20 @@ export default function App() {
           });
         }
 
+        const nbPriors = !hasSentNbPriorsToWorkerRef.current
+          ? exportNbPriorsSnapshot()
+          : undefined;
+        if (nbPriors) {
+          hasSentNbPriorsToWorkerRef.current = true;
+        }
+
         const payload: WireIntelWorkerRequest = {
           requestId,
           items: slimItems,
           watchlistKeywords: jobWatchlist,
           mutedSources: jobMuted,
           nowMs: Date.now(),
+          nbPriors,
         };
         try {
           worker.postMessage(payload);

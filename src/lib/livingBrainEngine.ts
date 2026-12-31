@@ -6,10 +6,16 @@ const STATE_KEY = 'v1';
 const SAVE_DEBOUNCE_MS = 2500;
 
 const FEATURE_DIM = 10;
+const INTERACTION_DIM = 6;
+const COV_SIZE = FEATURE_DIM * FEATURE_DIM;
 const PRIOR_WEIGHTS: readonly number[] = [1.0, 0.85, 0.75, 0.65, 0.9, 0.7, 0.8, 0.6, 0.55, 0.5];
 const INITIAL_COUNT = 4;
+const INITIAL_COV_DIAG = 1 / INITIAL_COUNT;
+const FORGETTING_GAMMA = 0.996;
+const MAX_COV_DIAG = 1.0;
 const EXPLORE_ALPHA = 0.22;
 const L2_REG = 0.015;
+const INTERACTION_L2 = 0.02;
 
 const MAX_SEEN_SIGNATURES = 250;
 const MAX_SESSION_CAT_KEYS = 80;
@@ -36,6 +42,8 @@ export interface PublisherScoopStat {
 export interface PersistedLivingBrainState {
   weights: number[];
   counts: number[];
+  covInv?: number[];
+  interactionWeights?: number[];
   step: number;
   sessionCategoryMatrix: Record<string, number>;
   seenStorySignatures: string[];
@@ -85,10 +93,24 @@ const SIGNATURE_STOPWORDS = new Set([
   'ahead', 'amid', 'during', 'between', 'against', 'before', 'since', 'until',
 ]);
 
+function createDefaultCovInv(): number[] {
+  const mat = new Array<number>(COV_SIZE).fill(0);
+  for (let i = 0; i < FEATURE_DIM; i++) {
+    mat[i * FEATURE_DIM + i] = INITIAL_COV_DIAG;
+  }
+  return mat;
+}
+
+function createDefaultInteractionWeights(): number[] {
+  return new Array<number>(INTERACTION_DIM).fill(0);
+}
+
 function createDefaultState(): PersistedLivingBrainState {
   return {
     weights: [...PRIOR_WEIGHTS],
     counts: Array.from({ length: FEATURE_DIM }, () => INITIAL_COUNT),
+    covInv: createDefaultCovInv(),
+    interactionWeights: createDefaultInteractionWeights(),
     step: 0,
     sessionCategoryMatrix: {},
     seenStorySignatures: [],
@@ -265,6 +287,40 @@ function sanitizePersistedState(raw: unknown): PersistedLivingBrainState {
         )
       : defaults.counts;
 
+  let covInv = createDefaultCovInv();
+  if (Array.isArray(parsed.covInv) && parsed.covInv.length === COV_SIZE) {
+    let allFinite = true;
+    const candidate = new Array<number>(COV_SIZE);
+    for (let i = 0; i < COV_SIZE; i++) {
+      const v = parsed.covInv[i];
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        allFinite = false;
+        break;
+      }
+      candidate[i] = v;
+    }
+    if (allFinite) {
+      for (let i = 0; i < FEATURE_DIM; i++) {
+        const diagIdx = i * FEATURE_DIM + i;
+        candidate[diagIdx] = clamp(candidate[diagIdx], 1e-4, MAX_COV_DIAG);
+        for (let j = i + 1; j < FEATURE_DIM; j++) {
+          const avg = 0.5 * (candidate[i * FEATURE_DIM + j] + candidate[j * FEATURE_DIM + i]);
+          candidate[i * FEATURE_DIM + j] = avg;
+          candidate[j * FEATURE_DIM + i] = avg;
+        }
+      }
+      covInv = candidate;
+    }
+  }
+
+  const interactionWeights =
+    Array.isArray(parsed.interactionWeights) &&
+    parsed.interactionWeights.length === INTERACTION_DIM
+      ? parsed.interactionWeights.map((w) =>
+          typeof w === 'number' && Number.isFinite(w) ? clamp(w, -1.2, 1.8) : 0
+        )
+      : createDefaultInteractionWeights();
+
   const step =
     typeof parsed.step === 'number' && Number.isFinite(parsed.step) && parsed.step >= 0
       ? Math.floor(parsed.step)
@@ -313,6 +369,8 @@ function sanitizePersistedState(raw: unknown): PersistedLivingBrainState {
   return {
     weights,
     counts,
+    covInv,
+    interactionWeights,
     step,
     sessionCategoryMatrix,
     seenStorySignatures,
@@ -341,6 +399,15 @@ function mergeHydratedState(loaded: PersistedLivingBrainState): void {
     if (loaded.step > brainState.step) {
       brainState.weights = [...loaded.weights];
       brainState.counts = [...loaded.counts];
+      brainState.covInv =
+        Array.isArray(loaded.covInv) && loaded.covInv.length === COV_SIZE
+          ? [...loaded.covInv]
+          : createDefaultCovInv();
+      brainState.interactionWeights =
+        Array.isArray(loaded.interactionWeights) &&
+        loaded.interactionWeights.length === INTERACTION_DIM
+          ? [...loaded.interactionWeights]
+          : createDefaultInteractionWeights();
       brainState.step = loaded.step;
     }
     for (const [k, v] of Object.entries(loaded.sessionCategoryMatrix)) {
@@ -406,6 +473,15 @@ async function flushBrainStateToIdb(): Promise<void> {
     const snapshot: PersistedLivingBrainState = {
       weights: [...brainState.weights],
       counts: [...brainState.counts],
+      covInv:
+        Array.isArray(brainState.covInv) && brainState.covInv.length === COV_SIZE
+          ? [...brainState.covInv]
+          : createDefaultCovInv(),
+      interactionWeights:
+        Array.isArray(brainState.interactionWeights) &&
+        brainState.interactionWeights.length === INTERACTION_DIM
+          ? [...brainState.interactionWeights]
+          : createDefaultInteractionWeights(),
       step: brainState.step,
       sessionCategoryMatrix: { ...brainState.sessionCategoryMatrix },
       seenStorySignatures: [...brainState.seenStorySignatures],
@@ -497,22 +573,70 @@ export function extractBanditFeatures(item: NewsItem, context: BanditContext): F
   return features;
 }
 
+// --- b) Engine 1: Discounted Sherman-Morrison Full-Covariance LinUCB & Interaction Learner ---
+
 /**
- * Scores a 10-D feature vector with Diagonal LinUCB (exploitation + exploration bonus).
+ * Computes 6 bounded cross-feature interaction terms in [0, 1] for non-linear synergies.
+ */
+export function computeInteractionFeatures(f: Float64Array): Float64Array {
+  const ix = new Float64Array(INTERACTION_DIM);
+  ix[0] = clamp((f[0] || 0) * (f[2] || 0), 0, 1); // Freshness × Velocity Surge
+  ix[1] = clamp((f[3] || 0) * (f[5] || 0), 0, 1); // Urgency × Macro/Signal Figure Density
+  ix[2] = clamp((f[6] || 0) * (f[1] || 0), 0, 1); // First-Mover Scoop × Multi-Wire Corroboration
+  ix[3] = clamp((f[4] || 0) * (f[7] || 0), 0, 1); // Personal Token Affinity × IST Session Regime
+  ix[4] = clamp((f[8] || 0) * (f[3] || 0), 0, 1); // Story Novelty × Urgency
+  ix[5] = clamp((f[9] || 0) * (f[4] || 0), 0, 1); // PPMI Semantic Query Sim × Personal Affinity
+  return ix;
+}
+
+function ensureCovInv(): number[] {
+  if (!Array.isArray(brainState.covInv) || brainState.covInv.length !== COV_SIZE) {
+    brainState.covInv = createDefaultCovInv();
+  }
+  return brainState.covInv;
+}
+
+function ensureInteractionWeights(): number[] {
+  if (
+    !Array.isArray(brainState.interactionWeights) ||
+    brainState.interactionWeights.length !== INTERACTION_DIM
+  ) {
+    brainState.interactionWeights = createDefaultInteractionWeights();
+  }
+  return brainState.interactionWeights;
+}
+
+/**
+ * Scores a 10-D feature vector with Full-Covariance LinUCB + 6 cross-feature interactions.
  */
 export function scoreStoryWithLinUCB(features: Float64Array): LinUcbScore {
   const weights = brainState.weights;
-  const counts = brainState.counts;
+  const covInv = ensureCovInv();
+  const ixWeights = ensureInteractionWeights();
+  const ix = computeInteractionFeatures(features);
   let exploit = 0;
-  let varSum = 0;
 
   for (let i = 0; i < FEATURE_DIM; i++) {
     const f = features[i] || 0;
     exploit += (weights[i] ?? PRIOR_WEIGHTS[i]) * f;
-    varSum += (f * f) / Math.max(1, counts[i] ?? INITIAL_COUNT);
+  }
+  for (let k = 0; k < INTERACTION_DIM; k++) {
+    exploit += (ixWeights[k] ?? 0) * ix[k];
   }
 
-  const exploreUcb = EXPLORE_ALPHA * Math.sqrt(varSum);
+  let quadUncertainty = 0;
+  for (let i = 0; i < FEATURE_DIM; i++) {
+    const fi = features[i] || 0;
+    if (fi === 0) continue;
+    const rowOff = i * FEATURE_DIM;
+    let rowDot = 0;
+    for (let j = 0; j < FEATURE_DIM; j++) {
+      rowDot += covInv[rowOff + j] * (features[j] || 0);
+    }
+    quadUncertainty += fi * rowDot;
+  }
+
+  const exploreUcb = EXPLORE_ALPHA * Math.sqrt(Math.max(0, quadUncertainty));
   return {
     exploit,
     exploreUcb,
@@ -521,7 +645,8 @@ export function scoreStoryWithLinUCB(features: Float64Array): LinUcbScore {
 }
 
 /**
- * Trains the Diagonal LinUCB bandit online with L2-regularized SGD toward sensible priors.
+ * Trains the Full-Covariance LinUCB bandit online using discounted Sherman-Morrison
+ * rank-1 covariance updates and residual-error regularized SGD on base + interaction weights.
  */
 export function trainBanditOnline(
   item: NewsItem,
@@ -543,14 +668,78 @@ export function trainBanditOnline(
     nowMs,
   });
 
+  const ix = computeInteractionFeatures(features);
+  const predictedExploit = scoreStoryWithLinUCB(features).exploit;
+  const err = clamp(reward - predictedExploit, -2.0, 2.0);
+
+  // Discounted covariance inflation with symmetric diagonal capping
+  const covInv = ensureCovInv();
+  const invGamma = 1 / FORGETTING_GAMMA;
+  for (let i = 0; i < COV_SIZE; i++) {
+    covInv[i] *= invGamma;
+  }
+  for (let i = 0; i < FEATURE_DIM; i++) {
+    const diagIdx = i * FEATURE_DIM + i;
+    const diag = covInv[diagIdx];
+    if (diag > MAX_COV_DIAG) {
+      const scale = Math.sqrt(MAX_COV_DIAG / diag);
+      const rowOff = i * FEATURE_DIM;
+      for (let j = 0; j < FEATURE_DIM; j++) {
+        covInv[rowOff + j] *= scale;
+        covInv[j * FEATURE_DIM + i] *= scale;
+      }
+      covInv[diagIdx] = MAX_COV_DIAG;
+    }
+  }
+
+  // Exact Sherman-Morrison rank-1 update: A^-1 <- A^-1 - (v v^T) / (1 + f^T v)
+  const v = new Float64Array(FEATURE_DIM);
+  let denom = 1;
+  for (let i = 0; i < FEATURE_DIM; i++) {
+    const rowOff = i * FEATURE_DIM;
+    let sum = 0;
+    for (let j = 0; j < FEATURE_DIM; j++) {
+      sum += covInv[rowOff + j] * features[j];
+    }
+    v[i] = sum;
+    denom += features[i] * sum;
+  }
+  if (denom > 1e-9) {
+    const invDenom = 1 / denom;
+    for (let i = 0; i < FEATURE_DIM; i++) {
+      const rowOff = i * FEATURE_DIM;
+      const vi = v[i] * invDenom;
+      for (let j = i; j < FEATURE_DIM; j++) {
+        const nextVal = covInv[rowOff + j] - vi * v[j];
+        if (i === j) {
+          covInv[rowOff + j] = clamp(nextVal, 1e-4, MAX_COV_DIAG);
+        } else {
+          const symVal = 0.5 * (nextVal + (covInv[j * FEATURE_DIM + i] - v[j] * invDenom * v[i]));
+          covInv[rowOff + j] = symVal;
+          covInv[j * FEATURE_DIM + i] = symVal;
+        }
+      }
+    }
+  }
+
   const lr = 0.045 / Math.sqrt(1 + brainState.step * 0.01);
   for (let i = 0; i < FEATURE_DIM; i++) {
     const f = features[i];
     const prior = PRIOR_WEIGHTS[i];
     const w = brainState.weights[i] ?? prior;
-    const grad = reward * f - L2_REG * (w - prior);
+    const grad = err * f - L2_REG * (w - prior);
     brainState.weights[i] = clamp(w + lr * grad, -1.5, 2.5);
-    brainState.counts[i] = (brainState.counts[i] ?? INITIAL_COUNT) + f * f;
+    brainState.counts[i] = Math.max(
+      1,
+      (brainState.counts[i] ?? INITIAL_COUNT) * FORGETTING_GAMMA + f * f
+    );
+  }
+
+  const ixWeights = ensureInteractionWeights();
+  for (let k = 0; k < INTERACTION_DIM; k++) {
+    const wIx = ixWeights[k] ?? 0;
+    const gradIx = err * ix[k] - INTERACTION_L2 * wIx;
+    ixWeights[k] = clamp(wIx + lr * 0.7 * gradIx, -1.2, 1.8);
   }
 
   if (item.category && item.category !== 'all') {
@@ -1011,7 +1200,7 @@ export function getPublisherBayesianScoopScore(
 // --- Phase 9B: Information-Gain Delta Analyzer, Negation-Aware Regime Sensor & PPMI Spike Context ---
 
 export interface TimelineDeltaInsight {
-  kind: 'origin' | 'new_data' | 'new_angle' | 'corroboration';
+  kind: 'origin' | 'reversal' | 'new_data' | 'new_angle' | 'corroboration';
   newFigures: string[];
   novelTerms: string[];
   noveltyRatio: number;
@@ -1102,9 +1291,27 @@ function extractHeadlineDeltaTokens(text: string): { norm: string; display: stri
   return out;
 }
 
+const TIMELINE_REVERSAL_CUE_REGEX =
+  /\b(denies?|denied|reverses?|reversed|reversal|walks?\s+back|walked\s+back|retracts?|retracted|refutes?|refuted|clarifies?|clarification|debunks?|debunked|false\s+reports?|untrue|dismisses?|dismissed|rules?\s+out|ruled\s+out|calls?\s+off|called\s+off|scraps?|scrapped|suspends?|suspended|halts?|halted|u-?turn|backtracks?|backtracked|withdraws?|withdrawn|contradicts?|no\s+truth|no\s+plans?\s+to|not\s+true|fake\s+news|rubbishes?)\b/i;
+
+const TIMELINE_BULLISH_CUE_REGEX =
+  /\b(rally|rallies|rallied|surges?|surged|soars?|soared|hikes?|hiked|approves?|approved|allows?|allowed|clears?|cleared|raises?|raised|boosts?|boosted|upgrades?|upgraded|expands?|expanded|jumps?|jumped|beats?|rebounds?|gains?)\b/gi;
+
+const TIMELINE_BEARISH_CUE_REGEX =
+  /\b(crash(?:es|ed)?|plunges?|plunged|slumps?|slumped|tumbles?|tumbled|cuts?|bans?|banned|blocks?|blocked|penalizes?|penalized|fines?|fined|slashes?|slashed|downgrades?|downgraded|halts?|halted|misses?|missed|drops?|dropped|falls?|fell|sinks?|sank|slides?|slid)\b/gi;
+
+function detectTimelinePolarity(text: string): 'bullish' | 'bearish' | 'neutral' {
+  if (!text) return 'neutral';
+  const bullishMatches = text.match(TIMELINE_BULLISH_CUE_REGEX)?.length ?? 0;
+  const bearishMatches = text.match(TIMELINE_BEARISH_CUE_REGEX)?.length ?? 0;
+  if (bullishMatches > 0 && bullishMatches > bearishMatches) return 'bullish';
+  if (bearishMatches > 0 && bearishMatches > bullishMatches) return 'bearish';
+  return 'neutral';
+}
+
 /**
  * Computes incremental information-gain deltas across an oldest-to-newest
- * corroboration timeline so readers can spot new figures and angles immediately.
+ * corroboration timeline so readers can spot reversals, new figures, and angles immediately.
  */
 export function computeTimelineInformationGain(
   orderedEntries: Array<{ id: string; title: string; summary?: string; source: string }>,
@@ -1114,7 +1321,11 @@ export function computeTimelineInformationGain(
   if (!orderedEntries || orderedEntries.length === 0) return results;
 
   const seenTokens = new Set<string>();
+  const seenTokenCounts = new Map<string, number>();
+  let priorTotalTokens = 0;
   const seenFiguresNorm = new Set<string>();
+  let originHasReversalCue = false;
+  let originPolarity: 'bullish' | 'bearish' | 'neutral' = 'neutral';
 
   for (let idx = 0; idx < orderedEntries.length; idx++) {
     const entry = orderedEntries[idx];
@@ -1123,10 +1334,22 @@ export function computeTimelineInformationGain(
     const figures = extractFiguresFn(title, summary) || [];
 
     if (idx === 0) {
+      originHasReversalCue = TIMELINE_REVERSAL_CUE_REGEX.test(title);
+      originPolarity = detectTimelinePolarity(title);
       const originTitleToks = extractHeadlineDeltaTokens(title);
       const originSummaryToks = extractHeadlineDeltaTokens(summary);
-      for (let t = 0; t < originTitleToks.length; t++) seenTokens.add(originTitleToks[t].norm);
-      for (let t = 0; t < originSummaryToks.length; t++) seenTokens.add(originSummaryToks[t].norm);
+      for (let t = 0; t < originTitleToks.length; t++) {
+        const norm = originTitleToks[t].norm;
+        seenTokens.add(norm);
+        seenTokenCounts.set(norm, (seenTokenCounts.get(norm) || 0) + 1);
+        priorTotalTokens++;
+      }
+      for (let t = 0; t < originSummaryToks.length; t++) {
+        const norm = originSummaryToks[t].norm;
+        seenTokens.add(norm);
+        seenTokenCounts.set(norm, (seenTokenCounts.get(norm) || 0) + 1);
+        priorTotalTokens++;
+      }
       for (let f = 0; f < figures.length; f++) {
         const key = figures[f].toLowerCase().replace(/\s+/g, '');
         if (key) seenFiguresNorm.add(key);
@@ -1151,6 +1374,10 @@ export function computeTimelineInformationGain(
     }
 
     const headlineTokens = extractHeadlineDeltaTokens(title);
+    const summaryTokens = summary ? extractHeadlineDeltaTokens(summary) : [];
+    const entryTokenCounts = new Map<string, number>();
+    let entryTotalTokens = 0;
+
     const uniqueNormsThisEntry = new Set<string>();
     const novelTerms: string[] = [];
     const novelNormsSeen = new Set<string>();
@@ -1159,6 +1386,8 @@ export function computeTimelineInformationGain(
 
     for (let t = 0; t < headlineTokens.length; t++) {
       const { norm, display } = headlineTokens[t];
+      entryTokenCounts.set(norm, (entryTokenCounts.get(norm) || 0) + 1);
+      entryTotalTokens++;
       if (uniqueNormsThisEntry.has(norm)) continue;
       uniqueNormsThisEntry.add(norm);
       totalUniqueHeadlineTokens++;
@@ -1170,22 +1399,65 @@ export function computeTimelineInformationGain(
         }
       }
     }
+    for (let t = 0; t < summaryTokens.length; t++) {
+      const norm = summaryTokens[t].norm;
+      entryTokenCounts.set(norm, (entryTokenCounts.get(norm) || 0) + 1);
+      entryTotalTokens++;
+    }
 
-    // Add both headline and summary tokens to cumulative seen set after scoring
+    // Exact bounded Jensen-Shannon Divergence D_JS(P_entry || P_prior) in [0, 1] using base-2 log
+    let jsd = 0;
+    if (entryTotalTokens > 0 && priorTotalTokens > 0) {
+      let coveredPriorMass = 0;
+      let jsdSum = 0;
+      for (const [tok, countP] of entryTokenCounts.entries()) {
+        const p = countP / entryTotalTokens;
+        const countQ = seenTokenCounts.get(tok) || 0;
+        const q = countQ / priorTotalTokens;
+        const m = 0.5 * (p + q);
+        jsdSum += p * Math.log2(p / m);
+        if (q > 0) {
+          coveredPriorMass += q;
+          jsdSum += q * Math.log2(q / m);
+        }
+      }
+      const unseenPriorMass = Math.max(0, 1 - coveredPriorMass);
+      jsd = clamp(0.5 * (jsdSum + unseenPriorMass), 0, 1);
+    }
+
+    // Update cumulative seen sets & token frequencies after scoring
     for (const norm of uniqueNormsThisEntry) {
       seenTokens.add(norm);
     }
-    if (summary) {
-      const sumToks = extractHeadlineDeltaTokens(summary);
-      for (let t = 0; t < sumToks.length; t++) {
-        seenTokens.add(sumToks[t].norm);
-      }
+    for (let t = 0; t < summaryTokens.length; t++) {
+      seenTokens.add(summaryTokens[t].norm);
+    }
+    for (const [tok, cnt] of entryTokenCounts.entries()) {
+      seenTokenCounts.set(tok, (seenTokenCounts.get(tok) || 0) + cnt);
+      priorTotalTokens += cnt;
     }
 
-    const noveltyRatio =
+    const rawNoveltyRatio =
       totalUniqueHeadlineTokens > 0 ? novelUniqueCount / totalUniqueHeadlineTokens : 0;
+    const noveltyRatio = Math.max(rawNoveltyRatio, Math.round(jsd * 100) / 100);
 
-    if (newFigures.length > 0) {
+    const entryHasReversalCue = TIMELINE_REVERSAL_CUE_REGEX.test(title);
+    const entryPolarity = detectTimelinePolarity(title);
+    const isReversal =
+      (entryHasReversalCue && !originHasReversalCue) ||
+      (originPolarity !== 'neutral' &&
+        entryPolarity !== 'neutral' &&
+        entryPolarity !== originPolarity);
+
+    if (isReversal) {
+      results.set(entry.id, {
+        kind: 'reversal',
+        newFigures,
+        novelTerms,
+        noveltyRatio,
+        badgeLabel: 'REVERSAL / CLARIFICATION',
+      });
+    } else if (newFigures.length > 0) {
       results.set(entry.id, {
         kind: 'new_data',
         newFigures,
@@ -1193,7 +1465,7 @@ export function computeTimelineInformationGain(
         noveltyRatio,
         badgeLabel: `+NEW DATA: ${newFigures.slice(0, 2).join(' · ')}`,
       });
-    } else if (noveltyRatio >= 0.28 && novelTerms.length >= 1) {
+    } else if ((rawNoveltyRatio >= 0.28 || jsd >= 0.42) && novelTerms.length >= 1) {
       results.set(entry.id, {
         kind: 'new_angle',
         newFigures: [],

@@ -274,9 +274,8 @@ app.post('/api/news/sync-google-news', async (_req, res) => {
   try {
     await fetchGoogleAndFreeNews(false, {
       bypassTtl: true,
-      skipDomainRecovery: true,
-      timeoutCapMs: 2200,
-      chunkSize: 35,
+      timeoutCapMs: 3800,
+      chunkSize: 48,
     });
     res.json({
       success: true,

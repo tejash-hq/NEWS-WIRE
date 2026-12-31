@@ -13,6 +13,10 @@ import {
   type SerializedPpmiGraph,
   type PublisherScoopStat,
 } from '../lib/livingBrainEngine';
+import {
+  hydrateNbPriorsSnapshot,
+  type SerializedNbPriorsSnapshot,
+} from '../lib/categoryClassifier';
 
 // Hydrate persisted Living Brain state inside the worker (zero window/localStorage access)
 void initLivingBrainFromIdb();
@@ -37,6 +41,7 @@ export interface WireIntelWorkerRequest {
   watchlistKeywords: string[];
   mutedSources: string[];
   nowMs: number;
+  nbPriors?: SerializedNbPriorsSnapshot | null;
 }
 
 export interface WireIntelWorkerResponse {
@@ -84,9 +89,12 @@ function toItemPatch(item: NewsItem, includeClusterMeta: boolean): WorkerItemPat
 }
 
 self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
-  const { requestId, items, watchlistKeywords, mutedSources, nowMs } = event.data;
+  const { requestId, items, watchlistKeywords, mutedSources, nowMs, nbPriors } = event.data;
 
   try {
+    if (nbPriors) {
+      hydrateNbPriorsSnapshot(nbPriors);
+    }
     // Convert raw river to compact ID-keyed patches immediately so full objects aren't held
     // alongside the clustered pass or duplicated across the structured-clone boundary.
     const rawRiver = processNewsRiver(items, watchlistKeywords, mutedSources, {

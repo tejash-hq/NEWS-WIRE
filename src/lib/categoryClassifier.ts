@@ -202,12 +202,225 @@ const NB_STOP_WORDS = new Set<string>([
   'percent', 'pct', 'tells', 'told', 'asks', 'asked', 'year', 'years', 'day', 'days',
 ]);
 
+const NB_STORAGE_KEY = 'live_wire_nb_priors_v1';
+const NB_PERSIST_MAX_TOKENS = 450;
+const NB_PERSIST_DOC_STEP = 20;
+const NB_PERSIST_DEBOUNCE_MS = 4000;
+
 const nbTokenCounts = new Map<string, Float64Array>();
 const nbDeskTotals = new Float64Array(DESK_COUNT).fill(NB_BASE_DESK_MASS);
 const nbDocCounts = new Float64Array(DESK_COUNT).fill(1);
 const trainedItemKeys = new Set<string>();
 let nbTotalTrainedDocs = 0;
 let nbDocsSinceDecay = 0;
+let nbDocsSincePersist = 0;
+let nbPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function canUseNbLocalStorage(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+function hydrateNbPriorsFromLocalStorage(): void {
+  if (!canUseNbLocalStorage()) return;
+  try {
+    const raw = localStorage.getItem(NB_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as {
+      v?: number;
+      tokens?: Array<[string, number[]]>;
+      deskTotals?: number[];
+      docCounts?: number[];
+      totalDocs?: number;
+    };
+    if (!parsed || typeof parsed !== 'object') return;
+
+    if (Array.isArray(parsed.deskTotals) && parsed.deskTotals.length === DESK_COUNT) {
+      for (let c = 0; c < DESK_COUNT; c++) {
+        const val = parsed.deskTotals[c];
+        nbDeskTotals[c] =
+          typeof val === 'number' && Number.isFinite(val)
+            ? Math.max(NB_BASE_DESK_MASS, val)
+            : NB_BASE_DESK_MASS;
+      }
+    }
+    if (Array.isArray(parsed.docCounts) && parsed.docCounts.length === DESK_COUNT) {
+      for (let c = 0; c < DESK_COUNT; c++) {
+        const val = parsed.docCounts[c];
+        nbDocCounts[c] =
+          typeof val === 'number' && Number.isFinite(val) ? Math.max(1, val) : 1;
+      }
+    }
+    if (typeof parsed.totalDocs === 'number' && Number.isFinite(parsed.totalDocs) && parsed.totalDocs >= 0) {
+      nbTotalTrainedDocs = Math.floor(parsed.totalDocs);
+    }
+    if (Array.isArray(parsed.tokens)) {
+      const limit = Math.min(parsed.tokens.length, NB_PERSIST_MAX_TOKENS);
+      for (let i = 0; i < limit; i++) {
+        const entry = parsed.tokens[i];
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) {
+          continue;
+        }
+        const key = entry[0];
+        const arr = entry[1];
+        if (!key || arr.length !== DESK_COUNT) continue;
+        const vec = new Float64Array(DESK_COUNT);
+        let mass = 0;
+        for (let c = 0; c < DESK_COUNT; c++) {
+          const num = arr[c];
+          if (typeof num === 'number' && Number.isFinite(num) && num > 0) {
+            vec[c] = num;
+            mass += num;
+          }
+        }
+        if (mass > 0) {
+          nbTokenCounts.set(key, vec);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt or blocked localStorage
+  }
+}
+
+hydrateNbPriorsFromLocalStorage();
+
+export interface SerializedNbPriorsSnapshot {
+  tokens: Array<[string, number[]]>;
+  deskTotals: number[];
+  docCounts: number[];
+  totalTrainedDocs: number;
+}
+
+function buildNbPriorsSnapshot(): SerializedNbPriorsSnapshot {
+  const candidates: Array<{ key: string; mass: number; vec: Float64Array }> = [];
+  for (const [key, vec] of nbTokenCounts.entries()) {
+    let mass = 0;
+    for (let c = 0; c < DESK_COUNT; c++) mass += vec[c];
+    if (mass > 0.01) candidates.push({ key, mass, vec });
+  }
+  candidates.sort((a, b) => b.mass - a.mass);
+  if (candidates.length > NB_PERSIST_MAX_TOKENS) {
+    candidates.length = NB_PERSIST_MAX_TOKENS;
+  }
+
+  const tokens: Array<[string, number[]]> = new Array(candidates.length);
+  for (let i = 0; i < candidates.length; i++) {
+    const vec = candidates[i].vec;
+    const rounded = new Array<number>(DESK_COUNT);
+    for (let c = 0; c < DESK_COUNT; c++) {
+      rounded[c] = Math.round(vec[c] * 100) / 100;
+    }
+    tokens[i] = [candidates[i].key, rounded];
+  }
+
+  const deskTotals = new Array<number>(DESK_COUNT);
+  const docCounts = new Array<number>(DESK_COUNT);
+  for (let c = 0; c < DESK_COUNT; c++) {
+    deskTotals[c] = Math.round(nbDeskTotals[c] * 100) / 100;
+    docCounts[c] = Math.round(nbDocCounts[c] * 100) / 100;
+  }
+
+  return {
+    tokens,
+    deskTotals,
+    docCounts,
+    totalTrainedDocs: nbTotalTrainedDocs,
+  };
+}
+
+export function exportNbPriorsSnapshot(): SerializedNbPriorsSnapshot | null {
+  if (nbTotalTrainedDocs <= 0) return null;
+  return buildNbPriorsSnapshot();
+}
+
+export function hydrateNbPriorsSnapshot(snapshot?: SerializedNbPriorsSnapshot | null): void {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  if (
+    typeof snapshot.totalTrainedDocs !== 'number' ||
+    !Number.isFinite(snapshot.totalTrainedDocs) ||
+    snapshot.totalTrainedDocs <= nbTotalTrainedDocs
+  ) {
+    return;
+  }
+
+  if (Array.isArray(snapshot.deskTotals) && snapshot.deskTotals.length === DESK_COUNT) {
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const val = snapshot.deskTotals[c];
+      nbDeskTotals[c] =
+        typeof val === 'number' && Number.isFinite(val)
+          ? Math.max(NB_BASE_DESK_MASS, val)
+          : NB_BASE_DESK_MASS;
+    }
+  }
+  if (Array.isArray(snapshot.docCounts) && snapshot.docCounts.length === DESK_COUNT) {
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const val = snapshot.docCounts[c];
+      nbDocCounts[c] =
+        typeof val === 'number' && Number.isFinite(val) ? Math.max(1, val) : 1;
+    }
+  }
+  if (Array.isArray(snapshot.tokens)) {
+    const limit = Math.min(snapshot.tokens.length, NB_PERSIST_MAX_TOKENS);
+    for (let i = 0; i < limit; i++) {
+      const entry = snapshot.tokens[i];
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) {
+        continue;
+      }
+      const key = entry[0];
+      const arr = entry[1];
+      if (!key || arr.length !== DESK_COUNT) continue;
+      const vec = new Float64Array(DESK_COUNT);
+      let mass = 0;
+      for (let c = 0; c < DESK_COUNT; c++) {
+        const num = arr[c];
+        if (typeof num === 'number' && Number.isFinite(num) && num > 0) {
+          vec[c] = num;
+          mass += num;
+        }
+      }
+      if (mass > 0) {
+        nbTokenCounts.set(key, vec);
+      }
+    }
+  }
+  nbTotalTrainedDocs = Math.floor(snapshot.totalTrainedDocs);
+}
+
+function flushNbPriorsToLocalStorage(): void {
+  if (!canUseNbLocalStorage()) return;
+  try {
+    const snapshot = buildNbPriorsSnapshot();
+    localStorage.setItem(
+      NB_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        tokens: snapshot.tokens,
+        deskTotals: snapshot.deskTotals,
+        docCounts: snapshot.docCounts,
+        totalDocs: snapshot.totalTrainedDocs,
+      })
+    );
+    nbDocsSincePersist = 0;
+  } catch {
+    // Silently ignore storage quota or privacy-mode errors
+  }
+}
+
+function scheduleNbPersist(forceImmediateTrigger = false): void {
+  if (!canUseNbLocalStorage()) return;
+  if (!forceImmediateTrigger && nbDocsSincePersist < NB_PERSIST_DOC_STEP) return;
+  if (nbPersistTimer !== null) {
+    clearTimeout(nbPersistTimer);
+  }
+  nbPersistTimer = setTimeout(() => {
+    nbPersistTimer = null;
+    flushNbPriorsToLocalStorage();
+  }, NB_PERSIST_DEBOUNCE_MS);
+}
 
 export function getNaiveBayesTrainedDocCount(): number {
   return nbTotalTrainedDocs;
@@ -321,11 +534,59 @@ function trainOnlineNbExample(
   nbDocCounts[deskIdx] += 1;
   nbTotalTrainedDocs += 1;
   nbDocsSinceDecay += 1;
+  nbDocsSincePersist += 1;
 
   if (nbDocsSinceDecay >= NB_DECAY_INTERVAL) {
     nbDocsSinceDecay = 0;
     applyNbExponentialDecay();
   }
+  scheduleNbPersist(false);
+}
+
+/**
+ * Reinforces the Online Multinomial Naive Bayes model from explicit user
+ * feedback (reads, dwell, bookmarks) and schedules a main-thread snapshot save.
+ */
+export function reinforceCategoryClassifier(
+  title: string,
+  summary: string,
+  category: NewsCategory,
+  boostWeight = 1.5
+): void {
+  if (!title || !category || category === 'all') return;
+  const resolvedDesk: PrimaryDeskCategory =
+    category === 'culture'
+      ? 'entertainment'
+      : category === 'finance'
+      ? 'india_markets'
+      : category;
+  const deskIdx = DESK_TO_INDEX.get(resolvedDesk);
+  if (deskIdx === undefined) return;
+
+  const cleanTitle = sanitizeClassifierText(title.trim());
+  const cleanSummary = sanitizeClassifierText((summary || '').trim());
+  const features = extractNbFeatures(cleanTitle, cleanSummary);
+  if (features.length === 0) return;
+
+  const w = Math.max(0.25, Math.min(3.0, Number.isFinite(boostWeight) ? boostWeight : 1.5));
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
+    let counts = nbTokenCounts.get(f);
+    if (!counts) {
+      if (nbTokenCounts.size >= MAX_NB_VOCAB) {
+        pruneLowestMassNbTokens();
+      }
+      counts = new Float64Array(DESK_COUNT);
+      nbTokenCounts.set(f, counts);
+    }
+    counts[deskIdx] += w;
+    nbDeskTotals[deskIdx] += w;
+  }
+
+  nbDocCounts[deskIdx] += w;
+  nbTotalTrainedDocs += 1;
+  nbDocsSincePersist += 1;
+  scheduleNbPersist(true);
 }
 
 function scoreOnlineNaiveBayes(
