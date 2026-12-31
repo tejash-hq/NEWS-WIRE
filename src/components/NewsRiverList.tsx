@@ -441,6 +441,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
                 </div>
               )}
               <div
+                className="wire-outer-ticker-item"
                 ref={(el) => {
                   if (el) rowRefs.current.set(idx, el);
                   else rowRefs.current.delete(idx);
@@ -475,6 +476,7 @@ export const NewsRiverList: React.FC<NewsRiverListProps> = ({
             <React.Fragment key={item.id}>
               {dividerInfo.splitIndex === idx && renderNewDispatchesDivider(false)}
               <div
+                className="wire-outer-compact-item"
                 ref={(el) => {
                   if (el) rowRefs.current.set(idx, el);
                   else rowRefs.current.delete(idx);

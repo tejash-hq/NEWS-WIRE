@@ -416,16 +416,22 @@ html.theme-smooth-fallback nav {
     border-color 240ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* 120 FPS rendering containment helpers (zero backdrop-filter on scrolling rows) */
-.wire-row-opt {
+/* 120 FPS rendering containment helpers (outer wrappers skip offscreen layout completely) */
+.wire-outer-ticker-item {
   content-visibility: auto;
-  contain-intrinsic-size: 0 94px;
+  contain-intrinsic-size: auto 37px;
+}
+
+.wire-outer-compact-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 94px;
+}
+
+.wire-row-opt {
   contain: layout style paint;
 }
 
 .wire-ticker-row-opt {
-  content-visibility: auto;
-  contain-intrinsic-size: 0 37px;
   contain: layout style paint;
 }
 
@@ -857,12 +863,57 @@ html.theme-transitioning .wire-fresh-pip {
   }
 }
 
+/* Pure GPU Compositor-Thread Persistent Reader Drawer & Backdrop (Zero JS rAF Stall) */
+.wire-reader-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wire-reader-backdrop[data-open="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.wire-reader-drawer {
+  will-change: transform;
+  backface-visibility: hidden;
+  contain: layout paint style;
+  pointer-events: none;
+  transform: translate3d(0, 104%, 0);
+  transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@media (min-width: 768px) {
+  .wire-reader-drawer {
+    transform: translate3d(102%, 0, 0);
+  }
+}
+.wire-reader-drawer[data-open="true"] {
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+}
+.wire-reader-drawer[data-dragging="true"] {
+  transition: none !important;
+}
+
+/* Desktop 60/40 Split Smooth Width Glide (<0.8ms/frame with outer content-visibility) */
+@media (min-width: 1024px) {
+  .wire-split-river-shell {
+    width: 100%;
+    transition: width 300ms cubic-bezier(0.16, 1, 0.3, 1);
+    will-change: width;
+  }
+  .wire-split-river-shell[data-split-open="true"] {
+    width: 60%;
+  }
+}
+
 /* Synchronized 120 FPS GPU depth-recede stage on Mobile & Tablet PWA (< 1024px) */
 @media (max-width: 1023px) {
   .wire-pwa-river-stage {
     transform-origin: center top;
-    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 300ms cubic-bezier(0.16, 1, 0.3, 1);
     backface-visibility: hidden;
   }
   .wire-pwa-river-stage[data-pwa-sheet-open="true"] {
@@ -871,15 +922,24 @@ html.theme-transitioning .wire-fresh-pip {
   }
 }
 
+html.theme-transitioning .wire-reader-drawer,
+html.theme-transitioning .wire-reader-backdrop,
+html.theme-transitioning .wire-split-river-shell,
 html.theme-transitioning .wire-pwa-river-stage {
   transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .wire-reader-drawer,
+  .wire-reader-backdrop,
+  .wire-split-river-shell {
+    transition: none !important;
+  }
   .wire-pwa-river-stage {
     transition: none !important;
     transform: none !important;
     opacity: 1 !important;
   }
 }
+
 

@@ -46,7 +46,7 @@ const FAST_TIER_TTL_MS = 22 * 1000;
 const GENERAL_TIER_TTL_MS = 75 * 1000;
 const BACKGROUND_SYNC_INTERVAL_MS = 15 * 1000;
 const STALE_TRIGGER_MS = 15 * 1000;
-const FULL_SELF_HEAL_INTERVAL_MS = 90 * 1000;
+const FULL_SELF_HEAL_INTERVAL_MS = 30 * 1000;
 const PERSIST_DEBOUNCE_MS = 12 * 1000;
 
 const HOT_RING_FEED_IDS = new Set<string>([
@@ -1860,7 +1860,9 @@ export async function getRiverPayload(
         }
         return isNewerPub;
       })
-    : englishItems.slice(0, INITIAL_SNAPSHOT_CAP);
+    : IS_VERCEL
+      ? englishItems.slice(0, INITIAL_SNAPSHOT_CAP)
+      : englishItems;
 
   return {
     success: true,

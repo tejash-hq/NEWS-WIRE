@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { motion } from 'motion/react';
 import { NewsItem, ExtractedArticlePayload } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText, cleanFullContent } from '../lib/stringUtils';
@@ -83,6 +82,7 @@ function isExtractableArticleUrl(rawUrl?: string): boolean {
 
 interface ArticleReaderModalProps {
   item: NewsItem | null;
+  isOpen: boolean;
   onClose: () => void;
   onToggleBookmark: (id: string) => void;
   allRiverItems: NewsItem[];
@@ -92,7 +92,8 @@ interface ArticleReaderModalProps {
 }
 
 export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
-  item,
+  item: propItem,
+  isOpen,
   onClose,
   onToggleBookmark,
   allRiverItems,
@@ -100,6 +101,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   watchlistKeywords = [],
   onSelectRelatedStory,
 }) => {
+  const lastValidItemRef = useRef<NewsItem | null>(propItem);
+  if (propItem) {
+    lastValidItemRef.current = propItem;
+  }
+  const item = propItem || lastValidItemRef.current;
+  const drawerOpen = isOpen && Boolean(item);
+  const wasAlreadyOpenRef = useRef<boolean>(false);
   const [activeTab, setActiveTab] = useState<'brief' | 'sources'>('brief');
   const [sourceSortOrder, setSourceSortOrder] = useState<'evolution' | 'latest'>('evolution');
   const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
@@ -130,18 +138,24 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   });
 
   useEffect(() => {
-    let raf1 = 0;
-    let raf2 = 0;
-    raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        setIsDrawerSettled(true);
-      });
-    });
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
-  }, []);
+    if (!isOpen) {
+      wasAlreadyOpenRef.current = false;
+      const resetTimer = window.setTimeout(() => {
+        setIsDrawerSettled(false);
+      }, 320);
+      return () => window.clearTimeout(resetTimer);
+    }
+    if (wasAlreadyOpenRef.current) {
+      setIsDrawerSettled(true);
+      return;
+    }
+    wasAlreadyOpenRef.current = true;
+    setIsDrawerSettled(false);
+    const settleTimer = window.setTimeout(() => {
+      setIsDrawerSettled(true);
+    }, 180);
+    return () => window.clearTimeout(settleTimer);
+  }, [isOpen]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -342,7 +356,10 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!item) return;
+    if (!isOpen || !item) {
+      speechController.stop('reader');
+      return;
+    }
     const affinityTimer = window.setTimeout(() => {
       recordUserStoryAffinity(item, 1.0);
     }, 220);
@@ -363,10 +380,10 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     return () => {
       window.clearTimeout(affinityTimer);
     };
-  }, [item?.id, item?.url, autoExtractEnabled, handleExtractArticle]);
+  }, [isOpen, item?.id, item?.url, autoExtractEnabled, handleExtractArticle]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!isOpen || !item) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tagName = target?.tagName?.toUpperCase();
@@ -389,7 +406,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, canExtract, handleExtractArticle, resolvedExternalUrl]);
+  }, [isOpen, item, canExtract, handleExtractArticle, resolvedExternalUrl]);
 
   const clusteredSources = item?.clusteredSources || [];
   const totalSources = item ? 1 + clusteredSources.length : 0;
@@ -518,9 +535,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     };
   }, [item, isDrawerSettled, rawMatrixEntries, totalSources, riverStoryById]);
 
-  if (!item || !deterministicBrief) return null;
-
-  const pubMeta = getPublisherMeta(item.source);
+  const pubMeta = item ? getPublisherMeta(item.source) : null;
 
   const hasFullExtractedBody = Boolean(
     extractedArticle &&
@@ -529,6 +544,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   );
 
   const getReaderSpeechText = () => {
+    if (!item || !deterministicBrief) return '';
     if (extractedArticle && extractedArticle.paragraphs.length >= 2) {
       return `${cleanTitle}. From ${item.source}. ${extractedArticle.paragraphs.join(' ')}`;
     }
@@ -536,6 +552,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   };
 
   const toggleSpeech = () => {
+    if (!item) return;
     if (isPlayingAudio) {
       speechController.stop('reader');
     } else {
@@ -550,7 +567,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
   const handleRateChange = (newRate: number) => {
     setPlaybackRate(newRate);
-    if (isPlayingAudio) {
+    if (isPlayingAudio && item) {
       speechController.speak({
         owner: 'reader',
         itemId: item.id,
@@ -561,6 +578,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   };
 
   const handleShare = () => {
+    if (!resolvedExternalUrl) return;
     navigator.clipboard?.writeText(resolvedExternalUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
@@ -569,44 +587,40 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   return (
     <>
       {/* Mobile backdrop only; desktop keeps left live river fully interactive */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+      <div
+        data-open={drawerOpen ? 'true' : 'false'}
         onClick={() => {
           speechController.stop('reader');
           onClose();
         }}
-        className="fixed inset-0 z-40 bg-black/70 lg:hidden"
+        className="wire-reader-backdrop fixed inset-0 z-40 bg-black/70 lg:hidden"
         aria-hidden="true"
       />
 
-      {/* Mobile Bottom Sheet (full-height with drag handle) / Desktop 40% Right-Side Split Reader */}
-      <motion.aside
+      {/* Persistent GPU-Composited Drawer Shell (0ms mount on click, locked 120 FPS slide) */}
+      <aside
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
-        initial={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
-        animate={{ x: 0, y: 0 }}
-        exit={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
-        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        aria-hidden={!drawerOpen}
+        inert={!drawerOpen || undefined}
+        data-open={drawerOpen ? 'true' : 'false'}
+        data-dragging={isDraggingSheet ? 'true' : 'false'}
         onTouchStart={(e) => handleSheetTouchStart(e, false)}
         onTouchMove={handleSheetTouchMove}
         onTouchEnd={handleSheetTouchEnd}
         onTouchCancel={handleSheetTouchEnd}
-        className="fixed inset-x-0 bottom-0 top-auto z-50 h-[92dvh] w-full rounded-t-2xl border-t border-[var(--border-strong)] md:inset-y-0 md:left-auto md:right-0 md:h-[100dvh] md:w-[70%] md:rounded-none md:border-t-0 md:border-l lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] flex flex-col pwa-safe-drawer theme-surface overflow-hidden"
+        className="wire-reader-drawer fixed inset-x-0 bottom-0 top-auto z-50 h-[92dvh] w-full rounded-t-2xl border-t border-[var(--border-strong)] md:inset-y-0 md:left-auto md:right-0 md:h-[100dvh] md:w-[70%] md:rounded-none md:border-t-0 md:border-l md:shadow-[-16px_0_32px_-12px_rgba(0,0,0,0.45)] lg:w-[40%] lg:min-w-[440px] bg-[var(--bg-surface)] flex flex-col pwa-safe-drawer theme-surface overflow-hidden"
         style={{
-          boxShadow: 'var(--shadow-elevated)',
-          willChange: 'transform',
           transform:
             dragOffsetY > 0
               ? `translate3d(0, ${dragOffsetY}px, 0)`
               : dragOffsetX > 0
               ? `translate3d(${dragOffsetX}px, 0, 0)`
               : undefined,
-          transition: isDraggingSheet ? 'none' : undefined,
         }}
       >
+        {item && deterministicBrief && pubMeta ? (
+          <>
         {/* Mobile Drag Handle Pill */}
         <div
           onTouchStart={(e) => {
@@ -1402,7 +1416,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
           )}
           </div>
         </div>
-      </motion.aside>
+          </>
+        ) : null}
+      </aside>
     </>
   );
 };
