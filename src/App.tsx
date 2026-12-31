@@ -39,6 +39,7 @@ import {
   computeTopicVelocitySpikes,
   rankRiverByPriority,
   recordUserStoryAffinity,
+  recordPublisherNegativeAffinity,
   TopicSpikeEntry,
 } from './lib/wireQuantEngine';
 import { speechController } from './lib/speechController';
@@ -53,6 +54,9 @@ import {
   loadThemePrefs,
   applyThemeToDom,
   saveThemePrefs,
+  getThemeCanvasHex,
+  setMetaThemeColorHex,
+  animateMetaThemeColor,
   isValidThemeId,
   isValidThemeMode,
 } from './lib/themeConfig';
@@ -274,8 +278,25 @@ export default function App() {
   const [themeId, setThemeId] = useState<ThemeId>(initialThemePrefs.theme);
   const [themeMode, setThemeMode] = useState<ThemeMode>(initialThemePrefs.mode);
 
+  const isAnimatingMetaColorRef = useRef<boolean>(false);
+  const cancelMetaAnimRef = useRef<(() => void) | null>(null);
+  const fallbackThemeTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    applyThemeToDom(themeId, themeMode);
+    return () => {
+      cancelMetaAnimRef.current?.();
+      cancelMetaAnimRef.current = null;
+      if (fallbackThemeTimerRef.current !== null) {
+        window.clearTimeout(fallbackThemeTimerRef.current);
+        fallbackThemeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    applyThemeToDom(themeId, themeMode, {
+      skipMetaThemeColor: isAnimatingMetaColorRef.current,
+    });
     saveThemePrefs(themeId, themeMode);
   }, [themeId, themeMode]);
 
@@ -286,9 +307,26 @@ export default function App() {
   const handleToggleThemeMode = useCallback(
     (e?: React.MouseEvent<HTMLElement>) => {
       const nextMode: ThemeMode = themeMode === 'dark' ? 'light' : 'dark';
+      const prevHex = getThemeCanvasHex(themeId, themeMode);
+      const nextHex = getThemeCanvasHex(themeId, nextMode);
+
+      cancelMetaAnimRef.current?.();
+      cancelMetaAnimRef.current = null;
+      if (fallbackThemeTimerRef.current !== null) {
+        window.clearTimeout(fallbackThemeTimerRef.current);
+        fallbackThemeTimerRef.current = null;
+      }
+
       const rect = e?.currentTarget?.getBoundingClientRect();
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
       const x = rect ? rect.left + rect.width / 2 : window.innerWidth - 48;
-      const y = rect ? rect.top + rect.height / 2 : 28;
+      const y = isMobileViewport
+        ? rect
+          ? Math.min(rect.top + rect.height / 2, 18)
+          : 14
+        : rect
+        ? rect.top + rect.height / 2
+        : 28;
       const prefersReducedMotion =
         typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
@@ -301,11 +339,14 @@ export default function App() {
           Math.max(x, window.innerWidth - x),
           Math.max(y, window.innerHeight - y)
         );
+        const duration = 310;
+        isAnimatingMetaColorRef.current = true;
+        setMetaThemeColorHex(prevHex);
         root.classList.add('theme-transitioning');
 
         const transition = (document as any).startViewTransition(() => {
           flushSync(() => {
-            applyThemeToDom(themeId, nextMode);
+            applyThemeToDom(themeId, nextMode, { skipMetaThemeColor: true });
             setThemeMode(nextMode);
           });
         });
@@ -320,31 +361,45 @@ export default function App() {
                 ],
               },
               {
-                duration: 380,
+                duration,
                 easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                 pseudoElement: '::view-transition-new(root)',
               }
             );
+            cancelMetaAnimRef.current = animateMetaThemeColor(prevHex, nextHex, 240, 25);
           })
           .catch(() => {});
 
         transition.finished.finally(() => {
+          cancelMetaAnimRef.current?.();
+          cancelMetaAnimRef.current = null;
+          isAnimatingMetaColorRef.current = false;
+          setMetaThemeColorHex(nextHex);
           root.classList.remove('theme-transitioning');
         });
         return;
       }
 
       if (prefersReducedMotion) {
+        isAnimatingMetaColorRef.current = false;
         applyThemeToDom(themeId, nextMode);
         setThemeMode(nextMode);
         return;
       }
 
+      isAnimatingMetaColorRef.current = true;
+      setMetaThemeColorHex(prevHex);
       root.classList.add('theme-smooth-fallback');
-      applyThemeToDom(themeId, nextMode);
+      applyThemeToDom(themeId, nextMode, { skipMetaThemeColor: true });
       setThemeMode(nextMode);
-      window.setTimeout(() => {
+      cancelMetaAnimRef.current = animateMetaThemeColor(prevHex, nextHex, 240, 0);
+      fallbackThemeTimerRef.current = window.setTimeout(() => {
+        cancelMetaAnimRef.current?.();
+        cancelMetaAnimRef.current = null;
+        isAnimatingMetaColorRef.current = false;
+        setMetaThemeColorHex(nextHex);
         root.classList.remove('theme-smooth-fallback');
+        fallbackThemeTimerRef.current = null;
       }, 260);
     },
     [themeId, themeMode]
@@ -825,8 +880,15 @@ export default function App() {
     } catch {}
   }, []);
 
+  const mutedSourcesRef = useRef(mutedSources);
+  mutedSourcesRef.current = mutedSources;
+
   const handleToggleMuteSource = useCallback((sourceKey: string) => {
     const key = sourceKey.toLowerCase();
+    const isCurrentlyMuted = mutedSourcesRef.current.includes(key);
+    if (!isCurrentlyMuted) {
+      recordPublisherNegativeAffinity(key, -3.0);
+    }
     setMutedSources((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
@@ -1899,6 +1961,7 @@ export default function App() {
           text,
         });
         if (started) {
+          recordUserStoryAffinity(item, 1.5);
           setPlayingAudioItem(item);
         }
       }
@@ -2271,6 +2334,29 @@ export default function App() {
     );
   }, [processedRiver, rawRiverWithBookmarks, savedSnapshots, selectedStoryId]);
 
+  // Bidirectional living-brain dwell/bounce feedback when switching or closing reader
+  const storyOpenedAtRef = useRef<{ item: NewsItem; openedAt: number } | null>(null);
+  useEffect(() => {
+    const prev = storyOpenedAtRef.current;
+    const prevId = prev?.item.id || null;
+    const nextId = selectedStory?.id || null;
+
+    if (prev && prevId !== nextId) {
+      const dwellMs = Date.now() - prev.openedAt;
+      if (dwellMs < 2500 && !savedSnapshotsRef.current[prev.item.id]) {
+        recordUserStoryAffinity(prev.item, -0.35);
+      } else if (dwellMs >= 12000) {
+        recordUserStoryAffinity(prev.item, 0.9);
+      }
+    }
+
+    if (selectedStory && prevId !== nextId) {
+      storyOpenedAtRef.current = { item: selectedStory, openedAt: Date.now() };
+    } else if (!selectedStory) {
+      storyOpenedAtRef.current = null;
+    }
+  }, [selectedStory]);
+
   useEffect(() => {
     if (focusedIndex >= filteredItems.length) {
       setFocusedIndex(filteredItems.length > 0 ? 0 : -1);
@@ -2417,6 +2503,19 @@ export default function App() {
   }, [savedSnapshots]);
 
   const isSplitOpen = Boolean(selectedStory);
+  const [isSplitLayoutDocked, setIsSplitLayoutDocked] = useState<boolean>(false);
+
+  // Dock river/footer padding only AFTER the side reader finishes sliding in to avoid per-frame reflow thrashing
+  useEffect(() => {
+    if (!isSplitOpen) {
+      setIsSplitLayoutDocked(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setIsSplitLayoutDocked(true);
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [isSplitOpen]);
 
   // 1:1 scroll-coupled sticky header physics on phones (<768px) with zero blank gap
   useEffect(() => {
@@ -2676,7 +2775,7 @@ export default function App() {
       )}
 
       {/* Main Split-Capable River Viewport */}
-      <div className={`flex-1 transition-all duration-200 ${isSplitOpen ? 'lg:pr-[40%]' : ''}`}>
+      <div className={`flex-1 ${isSplitLayoutDocked ? 'lg:pr-[40%]' : ''}`}>
         <main className="max-w-[1840px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
           <NewsRiverList
             items={filteredItems}
@@ -2824,8 +2923,8 @@ export default function App() {
 
       {/* Broadcast Footer (extra bottom clearance above mobile thumb nav) */}
       <footer
-        className={`mt-auto border-t border-[var(--border-subtle)] py-5 pb-20 md:pb-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] transition-all duration-200 theme-surface ${
-          isSplitOpen ? 'lg:pr-[40%]' : ''
+        className={`mt-auto border-t border-[var(--border-subtle)] py-5 pb-20 md:pb-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] theme-surface ${
+          isSplitLayoutDocked ? 'lg:pr-[40%]' : ''
         }`}
       >
         <div className="max-w-[1840px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">

@@ -571,7 +571,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isWatchlistOpen && (
               <div
-                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface"
+                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-96 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3.5 theme-surface wire-popover-enter"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -690,7 +690,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isSourceStatusOpen && (
               <div
-                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[78dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[490px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface"
+                className="fixed inset-x-3 top-14 w-auto max-w-none max-h-[78dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:left-0 sm:mt-2 sm:w-[490px] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-4 z-50 space-y-3 theme-surface wire-popover-enter"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -1384,7 +1384,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {isThemeMenuOpen && (
               <div
-                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface"
+                className="fixed inset-x-3 top-28 w-auto max-w-none max-h-[75dvh] overflow-y-auto overscroll-y-contain sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-72 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 z-50 space-y-2.5 theme-surface wire-popover-enter"
                 style={{ boxShadow: 'var(--shadow-elevated)' }}
               >
                 <div className="flex items-center justify-between px-1">
@@ -1759,11 +1759,11 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setIsMobileSettingsOpen(false)}
-              className="absolute inset-0 bg-black/65 cursor-default"
+              className="absolute inset-0 bg-black/65 cursor-default wire-backdrop-enter"
               aria-label="Close terminal controls backdrop"
             />
             <div
-              className="relative rounded-t-2xl bg-[var(--bg-surface)] border-t border-[var(--border-strong)] p-4 space-y-3.5 max-h-[82dvh] overflow-y-auto theme-surface"
+              className="relative rounded-t-2xl bg-[var(--bg-surface)] border-t border-[var(--border-strong)] p-4 space-y-3.5 max-h-[82dvh] overflow-y-auto theme-surface wire-sheet-enter"
               style={{
                 paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))',
                 boxShadow: 'var(--shadow-elevated)',

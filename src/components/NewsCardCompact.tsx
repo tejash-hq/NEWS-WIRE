@@ -190,7 +190,11 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             </div>
 
             {/* Headline — Montserrat Bold */}
-            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight break-words">
+            <h3
+              className={`font-display text-sm sm:text-[15px] ${
+                isFlash || isSurge ? 'font-semibold' : 'font-medium'
+              } text-[var(--text-primary)] leading-snug tracking-tight break-words`}
+            >
               {sanitizeNewsText(item.title)}
             </h3>
 

@@ -132,7 +132,11 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
               </span>
             )}
 
-            <span className="font-display font-bold text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight break-words">
+            <span
+              className={`font-display ${
+                isFlash || isSurge ? 'font-semibold' : 'font-medium'
+              } text-[var(--text-primary)] line-clamp-2 sm:truncate text-xs sm:text-[13px] leading-snug tracking-tight break-words`}
+            >
               {sanitizeNewsText(item.title)}
             </span>
           </div>

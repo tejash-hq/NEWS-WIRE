@@ -208,7 +208,11 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
         </div>
 
         {/* 2-Line Montserrat Bold Headline */}
-        <h4 className="font-display text-xs sm:text-[13px] font-bold text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words">
+        <h4
+          className={`font-display text-xs sm:text-[13px] ${
+            isFlash || isSurge ? 'font-semibold' : 'font-medium'
+          } text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words`}
+        >
           {sanitizeNewsText(item.title)}
         </h4>
 

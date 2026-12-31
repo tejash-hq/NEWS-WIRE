@@ -116,12 +116,27 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const [dragOffsetY, setDragOffsetY] = useState<number>(0);
   const [dragOffsetX, setDragOffsetX] = useState<number>(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState<boolean>(false);
+  const [isDrawerSettled, setIsDrawerSettled] = useState<boolean>(false);
   const gestureStartRef = useRef<{ x: number; y: number; axis: 'none' | 'x' | 'y'; allowY: boolean }>({
     x: 0,
     y: 0,
     axis: 'none',
     allowY: false,
   });
+
+  useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setIsDrawerSettled(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -201,7 +216,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   }, [item, allRiverItems]);
 
   const textRankSynthesis = useMemo(() => {
-    if (!item) return null;
+    if (!item || !isDrawerSettled) return null;
     const clustered = item.clusteredSources || [];
     const lookupPool = rawRiverItems && rawRiverItems.length > 0 ? rawRiverItems : allRiverItems;
     const byId = new Map<string, NewsItem>();
@@ -236,7 +251,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       extractedParagraphs: activeExtractedParagraphs,
       watchlistKeywords,
     });
-  }, [item, rawRiverItems, allRiverItems, extractedArticle, watchlistKeywords]);
+  }, [item, isDrawerSettled, rawRiverItems, allRiverItems, extractedArticle, watchlistKeywords]);
 
   const handleToggleAutoExtract = useCallback(() => {
     setAutoExtractEnabled((prev) => {
@@ -323,7 +338,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
   useEffect(() => {
     if (!item) return;
-    recordUserStoryAffinity(item, 1.0);
+    const affinityTimer = window.setTimeout(() => {
+      recordUserStoryAffinity(item, 1.0);
+    }, 220);
     setActiveTab('brief');
     speechController.stop('reader');
     const rawUrl = item.url?.trim() || '';
@@ -338,6 +355,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         void handleExtractArticle();
       }
     }
+    return () => {
+      window.clearTimeout(affinityTimer);
+    };
   }, [item?.id, item?.url, autoExtractEnabled, handleExtractArticle]);
 
   useEffect(() => {
@@ -423,15 +443,16 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
   const riverStoryById = useMemo(() => {
     const map = new Map<string, NewsItem>();
+    if (!isDrawerSettled) return map;
     const pool = rawRiverItems && rawRiverItems.length > 0 ? rawRiverItems : allRiverItems;
     for (const story of pool) {
       map.set(story.id, story);
     }
     return map;
-  }, [rawRiverItems, allRiverItems]);
+  }, [isDrawerSettled, rawRiverItems, allRiverItems]);
 
   const evolutionTimeline = useMemo(() => {
-    if (!item || totalSources < 2) {
+    if (!item || !isDrawerSettled || totalSources < 2) {
       return { entries: [], spanLabel: '', originSource: '', latestSource: '' };
     }
     const asc = [...rawMatrixEntries].sort(
@@ -475,7 +496,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       originSource: asc[0]?.source || '',
       latestSource: asc[asc.length - 1]?.source || '',
     };
-  }, [item, rawMatrixEntries, totalSources, riverStoryById]);
+  }, [item, isDrawerSettled, rawMatrixEntries, totalSources, riverStoryById]);
 
   if (!item || !deterministicBrief) return null;
 
@@ -532,7 +553,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onClick={() => {
           speechController.stop('reader');
           onClose();
@@ -546,9 +567,16 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
         initial={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
-        animate={{ x: 0, y: 0 }}
-        exit={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
-        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        animate={{
+          x: 0,
+          y: 0,
+          transition: { type: 'spring', stiffness: 460, damping: 38, mass: 0.85 },
+        }}
+        exit={
+          isMobileSheet
+            ? { y: '100%', x: 0, transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] } }
+            : { x: '100%', y: 0, transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] } }
+        }
         onTouchStart={(e) => handleSheetTouchStart(e, false)}
         onTouchMove={handleSheetTouchMove}
         onTouchEnd={handleSheetTouchEnd}
@@ -736,7 +764,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto overscroll-y-contain flex-1 space-y-5">
+        <div className="p-5 overflow-y-auto overscroll-y-contain flex-1">
+          <div key={item.id} className="wire-story-crossfade space-y-5">
           {activeTab === 'brief' ? (
             <>
               {/* Headline */}
@@ -1330,6 +1359,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
               )}
             </div>
           )}
+          </div>
         </div>
       </motion.aside>
     </>

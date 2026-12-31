@@ -233,7 +233,11 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             )}
 
             {/* Headline — Montserrat Bold */}
-            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words">
+            <h3
+              className={`font-display text-sm sm:text-[15px] ${
+                isFlash || isSurge ? 'font-semibold' : 'font-medium'
+              } text-[var(--text-primary)] leading-snug tracking-tight line-clamp-2 break-words`}
+            >
               {sanitizeNewsText(item.title)}
             </h3>
 

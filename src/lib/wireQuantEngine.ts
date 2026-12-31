@@ -3,6 +3,7 @@ import { getPublisherMeta } from './storyIntelligence.js';
 
 export const QUANT_AFFINITY_STORAGE_KEY = 'live_wire_quant_affinity_v1';
 const MAX_AFFINITY_TOKENS = 80;
+const MAX_AFFINITY_BIGRAMS = 60;
 const AFFINITY_DECAY_PER_EVENT = 0.96;
 
 export interface TopicSpikeEntry {
@@ -31,6 +32,7 @@ export interface TextRankSynthesisResult {
 
 export interface UserAffinityProfile {
   tokens: Record<string, number>;
+  bigrams: Record<string, number>;
   categories: Record<string, number>;
   publishers: Record<string, number>;
   updatedAt: number;
@@ -773,15 +775,33 @@ export function synthesizeClusterTextRankBrief(
   };
 }
 
-// --- Local Implicit Desk Affinity Vector ---
+// --- Local Implicit Desk Affinity Vector (Bidirectional Online-Learning Brain) ---
 const EMPTY_AFFINITY = (): UserAffinityProfile => ({
   tokens: {},
+  bigrams: {},
   categories: {},
   publishers: {},
   updatedAt: Date.now(),
 });
 
 let cachedAffinityProfile: UserAffinityProfile | null = null;
+
+function clampWeight(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function extractQuantBigrams(tokens: string[]): string[] {
+  if (!tokens || tokens.length < 2) return [];
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const a = tokens[i];
+    const b = tokens[i + 1];
+    if (a && b && a !== b) {
+      out.push(`${a}_${b}`);
+    }
+  }
+  return out;
+}
 
 export function loadAffinityProfile(): UserAffinityProfile {
   if (cachedAffinityProfile) return cachedAffinityProfile;
@@ -798,6 +818,7 @@ export function loadAffinityProfile(): UserAffinityProfile {
     const parsed = JSON.parse(raw) as Partial<UserAffinityProfile>;
     cachedAffinityProfile = {
       tokens: parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : {},
+      bigrams: parsed.bigrams && typeof parsed.bigrams === 'object' ? parsed.bigrams : {},
       categories: parsed.categories && typeof parsed.categories === 'object' ? parsed.categories : {},
       publishers: parsed.publishers && typeof parsed.publishers === 'object' ? parsed.publishers : {},
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
@@ -809,16 +830,20 @@ export function loadAffinityProfile(): UserAffinityProfile {
   }
 }
 
-function pruneMapWeights(record: Record<string, number>, maxEntries: number, decay: number): Record<string, number> {
+function pruneMapWeights(
+  record: Record<string, number>,
+  maxEntries: number,
+  decay: number
+): Record<string, number> {
   const entries: [string, number][] = [];
   for (const [k, v] of Object.entries(record)) {
     const nextVal = v * decay;
-    if (nextVal >= 0.08) {
+    if (Math.abs(nextVal) >= 0.08) {
       entries.push([k, nextVal]);
     }
   }
   if (entries.length > maxEntries) {
-    entries.sort((a, b) => b[1] - a[1]);
+    entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
     entries.length = maxEntries;
   }
   const out: Record<string, number> = {};
@@ -828,41 +853,80 @@ function pruneMapWeights(record: Record<string, number>, maxEntries: number, dec
   return out;
 }
 
+function persistAffinityProfile(profile: UserAffinityProfile): void {
+  cachedAffinityProfile = profile;
+  try {
+    localStorage.setItem(QUANT_AFFINITY_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function recordUserStoryAffinity(
   item: Pick<NewsItem, 'title' | 'category' | 'source' | 'tags'>,
   weight = 1.0
 ): void {
-  if (typeof window === 'undefined' || !item?.title) return;
+  if (typeof window === 'undefined' || !item?.title || !Number.isFinite(weight) || weight === 0) {
+    return;
+  }
   const profile = loadAffinityProfile();
   const nextTokens = pruneMapWeights(profile.tokens, MAX_AFFINITY_TOKENS, AFFINITY_DECAY_PER_EVENT);
+  const nextBigrams = pruneMapWeights(
+    profile.bigrams || {},
+    MAX_AFFINITY_BIGRAMS,
+    AFFINITY_DECAY_PER_EVENT
+  );
   const nextCategories = pruneMapWeights(profile.categories, 16, AFFINITY_DECAY_PER_EVENT);
   const nextPublishers = pruneMapWeights(profile.publishers, 40, AFFINITY_DECAY_PER_EVENT);
 
-  const uniqueTitleTokens = new Set(tokenizeQuantText(item.title));
+  const titleTokens = tokenizeQuantText(item.title);
+  const uniqueTitleTokens = new Set(titleTokens);
   for (const tok of uniqueTitleTokens) {
-    nextTokens[tok] = Math.min(12, (nextTokens[tok] || 0) + weight);
+    nextTokens[tok] = clampWeight((nextTokens[tok] || 0) + weight, -6, 12);
+  }
+  const uniqueBigrams = new Set(extractQuantBigrams(titleTokens));
+  for (const bg of uniqueBigrams) {
+    nextBigrams[bg] = clampWeight((nextBigrams[bg] || 0) + weight * 1.15, -6, 12);
   }
   if (item.category && item.category !== 'all') {
-    nextCategories[item.category] = Math.min(15, (nextCategories[item.category] || 0) + weight * 0.9);
+    nextCategories[item.category] = clampWeight(
+      (nextCategories[item.category] || 0) + weight * 0.9,
+      -8,
+      15
+    );
   }
   if (item.source) {
     const pubKey = getPublisherMeta(item.source).canonicalKey;
-    nextPublishers[pubKey] = Math.min(12, (nextPublishers[pubKey] || 0) + weight * 0.6);
+    nextPublishers[pubKey] = clampWeight(
+      (nextPublishers[pubKey] || 0) + weight * 0.6,
+      -8,
+      12
+    );
   }
 
-  const updated: UserAffinityProfile = {
+  persistAffinityProfile({
     tokens: pruneMapWeights(nextTokens, MAX_AFFINITY_TOKENS, 1),
-    categories: nextCategories,
-    publishers: nextPublishers,
+    bigrams: pruneMapWeights(nextBigrams, MAX_AFFINITY_BIGRAMS, 1),
+    categories: pruneMapWeights(nextCategories, 16, 1),
+    publishers: pruneMapWeights(nextPublishers, 40, 1),
     updatedAt: Date.now(),
-  };
-  cachedAffinityProfile = updated;
+  });
+}
 
-  try {
-    localStorage.setItem(QUANT_AFFINITY_STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // ignore quota errors
-  }
+export function recordPublisherNegativeAffinity(sourceKey: string, weight = -3.0): void {
+  if (typeof window === 'undefined' || !sourceKey) return;
+  const key = getPublisherMeta(sourceKey).canonicalKey;
+  const profile = loadAffinityProfile();
+  const nextPublishers = pruneMapWeights(profile.publishers, 40, AFFINITY_DECAY_PER_EVENT);
+  nextPublishers[key] = clampWeight((nextPublishers[key] || 0) + weight, -8, 12);
+
+  persistAffinityProfile({
+    tokens: profile.tokens,
+    bigrams: profile.bigrams || {},
+    categories: profile.categories,
+    publishers: pruneMapWeights(nextPublishers, 40, 1),
+    updatedAt: Date.now(),
+  });
 }
 
 // --- Algorithm 3: Okapi BM25 Corpus Index & Catch-Up Priority Ranker ---
@@ -942,20 +1006,36 @@ function computeAffinityBoost(item: NewsItem, profile: UserAffinityProfile): num
   const catW = profile.categories[item.category] || 0;
   const pubW = profile.publishers[pubKey] || 0;
 
-  boost += Math.min(0.55, catW * 0.08);
-  boost += Math.min(0.45, pubW * 0.09);
+  boost += clampWeight(catW * 0.08, -0.7, 0.7);
+  boost += clampWeight(pubW * 0.1, -0.8, 0.65);
 
-  if (Object.keys(profile.tokens).length > 0) {
+  const hasTokens = Object.keys(profile.tokens).length > 0;
+  const bigramsMap = profile.bigrams || {};
+  const hasBigrams = Object.keys(bigramsMap).length > 0;
+
+  if (hasTokens || hasBigrams) {
     const titleToks = tokenizeQuantText(item.title);
-    let tokSum = 0;
-    for (let i = 0; i < titleToks.length; i++) {
-      const w = profile.tokens[titleToks[i]];
-      if (w) tokSum += w;
+    if (hasTokens) {
+      let tokSum = 0;
+      for (let i = 0; i < titleToks.length; i++) {
+        const w = profile.tokens[titleToks[i]];
+        if (w) tokSum += w;
+      }
+      boost += clampWeight(tokSum * 0.12, -0.9, 1.1);
     }
-    boost += Math.min(1.0, tokSum * 0.12);
+    if (hasBigrams) {
+      const titleBigrams = extractQuantBigrams(titleToks);
+      let bgSum = 0;
+      for (let i = 0; i < titleBigrams.length; i++) {
+        const w = bigramsMap[titleBigrams[i]];
+        if (w) bgSum += w;
+      }
+      // 2x weight for exact 2-word phrase matches
+      boost += clampWeight(bgSum * 0.24, -1.0, 1.35);
+    }
   }
 
-  return Math.min(2.0, boost);
+  return clampWeight(boost, -2.2, 2.8);
 }
 
 /**

@@ -808,7 +808,27 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
     }
   }
 
-  return { sourceName: sourceName || fallbackSource, cleanTitle };
+  const resolvedSource = sourceName || fallbackSource;
+  const pipeIdx = cleanTitle.lastIndexOf(' | ');
+  if (pipeIdx > 12) {
+    const possiblePipePub = cleanTitle.slice(pipeIdx + 3).trim();
+    if (possiblePipePub.length >= 2 && possiblePipePub.length <= 45) {
+      const pubLower = possiblePipePub.toLowerCase();
+      const srcLower = resolvedSource.toLowerCase();
+      const fbLower = fallbackSource.toLowerCase();
+      if (
+        pubLower === srcLower ||
+        pubLower === fbLower ||
+        srcLower.startsWith(pubLower) ||
+        pubLower.startsWith(srcLower) ||
+        fbLower.startsWith(pubLower)
+      ) {
+        cleanTitle = cleanTitle.slice(0, pipeIdx).trim();
+      }
+    }
+  }
+
+  return { sourceName: resolvedSource, cleanTitle };
 }
 
 function getRawRssItemTimestampMs(rawItem: any): number | null {
@@ -864,7 +884,14 @@ export function parseRssItemsToNews(
     if (NON_ENGLISH_SCRIPT_REGEX.test(String(item.title))) continue;
 
     const { sourceName, cleanTitle } = extractRssSourceName(item, feedConfig.defaultSource);
-    if (!cleanTitle || !isValidEditorialNewsItem({ title: cleanTitle, summary: '' })) continue;
+    const titleWordCount = cleanTitle ? cleanTitle.trim().split(/\s+/).filter(Boolean).length : 0;
+    if (
+      !cleanTitle ||
+      titleWordCount < 4 ||
+      !isValidEditorialNewsItem({ title: cleanTitle, summary: '' })
+    ) {
+      continue;
+    }
 
     const rawRichBody = String(
       item.contentEncoded ||

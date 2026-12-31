@@ -154,7 +154,109 @@ export function loadThemePrefs(): { theme: ThemeId; mode: ThemeMode } {
   }
 }
 
-export function applyThemeToDom(theme: ThemeId, mode: ThemeMode): void {
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const normalized = hex.trim();
+  const match = /^#([0-9a-fA-F]{6})$/.exec(normalized);
+  if (!match) return null;
+  const intVal = parseInt(match[1], 16);
+  return [(intVal >> 16) & 255, (intVal >> 8) & 255, intVal & 255];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const combined = (toByte(r) << 16) | (toByte(g) << 8) | toByte(b);
+  return `#${combined.toString(16).padStart(6, '0').toUpperCase()}`;
+}
+
+export function setMetaThemeColorHex(hex: string): void {
+  if (typeof document === 'undefined') return;
+  let metaThemeColor = document.querySelector('meta[name="theme-color"]');
+  if (!metaThemeColor) {
+    metaThemeColor = document.createElement('meta');
+    metaThemeColor.setAttribute('name', 'theme-color');
+    document.head.appendChild(metaThemeColor);
+  }
+  if (metaThemeColor.getAttribute('content') !== hex) {
+    metaThemeColor.setAttribute('content', hex);
+  }
+}
+
+/**
+ * Smoothly interpolates <meta name="theme-color"> across the OS status/notification bar
+ * using the same cubic ease-out curve as the circular View Transition reveal.
+ * Returns a cancel function so rapid toggles abort prior interpolations cleanly.
+ */
+export function animateMetaThemeColor(
+  fromHex: string,
+  toHex: string,
+  durationMs: number,
+  delayMs = 0
+): () => void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return () => {};
+  }
+  const fromRgb = parseHexRgb(fromHex);
+  const toRgb = parseHexRgb(toHex);
+  if (!fromRgb || !toRgb || durationMs <= 0) {
+    setMetaThemeColorHex(toHex);
+    return () => {};
+  }
+
+  let cancelled = false;
+  let rafId = 0;
+  let startTime: number | null = null;
+  let lastWriteElapsed = -Infinity;
+  // ~16 throttled DOM writes across durationMs to stay gentle on mobile PWA status-bar IPC
+  const minIntervalMs = Math.max(12, durationMs / 16);
+
+  const step = (now: number) => {
+    if (cancelled) return;
+    if (startTime === null) {
+      startTime = now;
+    }
+    const elapsed = now - startTime;
+    if (elapsed < delayMs) {
+      rafId = window.requestAnimationFrame(step);
+      return;
+    }
+
+    const animElapsed = elapsed - delayMs;
+    const t = Math.min(1, animElapsed / durationMs);
+    const eased = 1 - Math.pow(1 - t, 3);
+
+    if (t >= 1) {
+      setMetaThemeColorHex(toHex);
+      rafId = 0;
+      return;
+    }
+
+    if (animElapsed - lastWriteElapsed >= minIntervalMs) {
+      lastWriteElapsed = animElapsed;
+      const r = fromRgb[0] + (toRgb[0] - fromRgb[0]) * eased;
+      const g = fromRgb[1] + (toRgb[1] - fromRgb[1]) * eased;
+      const b = fromRgb[2] + (toRgb[2] - fromRgb[2]) * eased;
+      setMetaThemeColorHex(rgbToHex(r, g, b));
+    }
+
+    rafId = window.requestAnimationFrame(step);
+  };
+
+  rafId = window.requestAnimationFrame(step);
+
+  return () => {
+    cancelled = true;
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  };
+}
+
+export function applyThemeToDom(
+  theme: ThemeId,
+  mode: ThemeMode,
+  options?: { skipMetaThemeColor?: boolean }
+): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.setAttribute('data-theme', theme);
@@ -165,14 +267,9 @@ export function applyThemeToDom(theme: ThemeId, mode: ThemeMode): void {
     root.classList.remove('dark');
   }
 
-  const themeColor = getThemeCanvasHex(theme, mode);
-  let metaThemeColor = document.querySelector('meta[name="theme-color"]');
-  if (!metaThemeColor) {
-    metaThemeColor = document.createElement('meta');
-    metaThemeColor.setAttribute('name', 'theme-color');
-    document.head.appendChild(metaThemeColor);
+  if (!options?.skipMetaThemeColor) {
+    setMetaThemeColorHex(getThemeCanvasHex(theme, mode));
   }
-  metaThemeColor.setAttribute('content', themeColor);
 }
 
 export function saveThemePrefs(theme: ThemeId, mode: ThemeMode): void {

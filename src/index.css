@@ -373,11 +373,16 @@
   font-family: var(--font-body);
 }
 
-/* Smooth theme-surface transitions (no layout thrashing) */
+/* Smooth theme-surface transitions scoped away from scrolling wire cards for 120Hz hover snappiness */
 .theme-surface {
-  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wire-row-opt,
+.wire-ticker-row-opt {
+  transition: background-color 75ms ease-out, border-color 75ms ease-out;
 }
 
 /* 120 FPS Circular View Transition Theme Wipe */
@@ -588,12 +593,79 @@ html.theme-transitioning .mobile-sticky-shell {
   pointer-events: auto;
 }
 
+/* 120 FPS GPU-Only Popover, Sheet, Backdrop & Story Switch Transitions */
+@keyframes wirePopoverEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wireSheetEnter {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wireBackdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wireStoryCrossfade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.wire-popover-enter {
+  transform-origin: top center;
+  will-change: transform, opacity;
+  animation: wirePopoverEnter 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.wire-sheet-enter {
+  will-change: transform;
+  backface-visibility: hidden;
+  animation: wireSheetEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wire-backdrop-enter {
+  will-change: opacity;
+  animation: wireBackdropEnter 150ms ease-out both;
+}
+
+.wire-story-crossfade {
+  will-change: transform, opacity;
+  animation: wireStoryCrossfade 110ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wire-sync-laser,
   .wire-ticker-flash-up,
   .wire-ticker-flash-down,
   .wire-fresh-arrival,
-  .wire-fresh-arrival::after {
+  .wire-fresh-arrival::after,
+  .wire-popover-enter,
+  .wire-sheet-enter,
+  .wire-backdrop-enter,
+  .wire-story-crossfade {
     animation: none !important;
     transform: none !important;
   }
@@ -604,7 +676,9 @@ html.theme-transitioning .mobile-sticky-shell {
   .spike-bar-inner,
   #topic-spike-bar .spike-pill,
   .mobile-sticky-shell,
-  .wire-scroll-top-fab {
+  .wire-scroll-top-fab,
+  .wire-row-opt,
+  .wire-ticker-row-opt {
     transition: none !important;
     transform: none !important;
   }

@@ -27,22 +27,59 @@ const ACADEMIC_JOB_BOARD_REGEX =
 const REGIONAL_LANGUAGE_BULLETIN_REGEX =
   /\b(ndtv marathi|abp majha|zee 24 taas|etv telugu|sun news tamil|asianet news malayalam|tv9 marathi|tv9 kannada|kannada headlines|marathi .* headlines)\b/i;
 
+const SCHEDULE_INDEX_STUB_REGEX =
+  /\b(full\s+(?:fbs|nfl|nba|ipl|match)\s+schedule|tv\s+schedule|weather\s+forecast\s+for|horoscope\s+today|daily\s+crossword|wordle\s+hints?)\b/i;
+
+const ACTION_OR_CONNECTOR_CUE_REGEX =
+  /\b(wins?|loses?|lost|beats?|cuts?|hikes?|raises?|drops?|falls?|fell|jumps?|surges?|soars?|slumps?|dives?|plunges?|rises?|rose|hits?|tops?|sets?|bans?|approves?|clears?|launches?|unveils?|opens?|closes?|halted?|halts?|dies|dead|killed|kills|warns?|urges?|vows?|calls?|backs?|blocks?|seeks?|plans?|eyes?|signs?|seals?|reports?|posts?|nets?|misses?|flags?|probes?|arrests?|held|charged?|faces?|joins?|exits?|quits?|steps|named|elected|ordered|orders?|rules?|ruling|grants?|denies?|rejects?|delays?|extends?|agrees?|reaches?|announces?|confirms?|reveals?|exposes?|sparks?|triggers?|says?|said|tells?|told|asks?|asked|to|in|on|at|for|with|over|after|amid|from|into|near|by|as|vs|is|are|was|were|has|have|had|will|may|can|could|should|not|no|new|set|get|got|sees?|seen|gets?|makes?|made|takes?|took|gives?|gave|moves?|holds?|keeps?|leads?|ends?|begins?|starts?|stops?|sues?|sells?|sold|buys?|bought|pays?|paid|earns?|grows?|grew|adds?|slashes?|boosts?|lifts?|pushes?|pulls?)\b/i;
+
 /**
- * Gatekeeper that rejects non-English scripts, syndicated university/corporate
- * job listings, regional-language video bulletins, and sub-4-word / <18-char stubs.
+ * Strips trailing " - Publisher" or " | Publisher" attribution suffixes when
+ * the suffix is 2–45 characters and the remaining headline is non-empty.
+ */
+export function stripTrailingPublisherSuffix(rawTitle: string): string {
+  const normalized = (rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  const dashIdx = normalized.lastIndexOf(' - ');
+  const pipeIdx = normalized.lastIndexOf(' | ');
+  const sepIdx = Math.max(dashIdx, pipeIdx);
+  if (sepIdx > 0) {
+    const prefix = normalized.slice(0, sepIdx).trim();
+    const suffix = normalized.slice(sepIdx + 3).trim();
+    if (prefix.length > 0 && suffix.length >= 2 && suffix.length <= 45) {
+      return prefix;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Universal gatekeeper that rejects non-English scripts, syndicated university/corporate
+ * job listings, regional-language video bulletins, schedule/index stubs, verbless
+ * location/section titles, and sub-4-word / <22-char stubs across all feeds.
  */
 export function isValidEditorialNewsItem(
   item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string }
 ): boolean {
   if (!isEnglishOnlyItem(item)) return false;
-  const title = (item.title || '').replace(/\s+/g, ' ').trim();
-  if (title.length < 18) return false;
-  const words = title.split(/\s+/).filter(Boolean);
+  const stripped = stripTrailingPublisherSuffix(item.title || '');
+  if (stripped.length < 22) return false;
+  const words = stripped.split(/\s+/).filter(Boolean);
   if (words.length < 4) return false;
-  if (ACADEMIC_JOB_PREFIX_REGEX.test(title) || ACADEMIC_JOB_BOARD_REGEX.test(title)) {
+  if (ACADEMIC_JOB_PREFIX_REGEX.test(stripped) || ACADEMIC_JOB_BOARD_REGEX.test(stripped)) {
     return false;
   }
-  if (REGIONAL_LANGUAGE_BULLETIN_REGEX.test(title)) {
+  if (REGIONAL_LANGUAGE_BULLETIN_REGEX.test(stripped)) {
+    return false;
+  }
+  if (SCHEDULE_INDEX_STUB_REGEX.test(stripped)) {
+    return false;
+  }
+  if (
+    words.length <= 4 &&
+    !words.some((w) => /^[a-z]{2,}$/.test(w)) &&
+    !ACTION_OR_CONNECTOR_CUE_REGEX.test(stripped)
+  ) {
     return false;
   }
   return true;
@@ -1517,19 +1554,38 @@ export function buildDeterministicBrief(
       ? item.keyTakeaways.slice(0, 3)
       : [item.title];
 
-  const targetTokens = extractHeadlineTokens(item.title);
+  const targetTokens = getOrComputeItemIntelligence(item).tokens;
   const scoredRelated: { story: NewsItem; score: number }[] = [];
+  const MAX_SCAN = 350;
+  let scanned = 0;
 
-  for (const candidate of allRiverItems) {
-    if (candidate.id === item.id) continue;
-    const candTokens = extractHeadlineTokens(candidate.title);
+  // Pass 1: prioritize same-category items for higher relevance within budget
+  for (let i = 0; i < allRiverItems.length && scanned < MAX_SCAN; i++) {
+    const candidate = allRiverItems[i];
+    if (candidate.id === item.id || candidate.category !== item.category) continue;
+    scanned++;
+    const candTokens = getOrComputeItemIntelligence(candidate).tokens;
     let overlap = 0;
     for (const t of targetTokens) {
       if (candTokens.has(t)) overlap++;
     }
-    const sameCategoryBonus = candidate.category === item.category ? 0.5 : 0;
-    if (overlap >= 1 || (sameCategoryBonus > 0 && candidate.urgency === 'flash')) {
-      scoredRelated.push({ story: candidate, score: overlap * 2 + sameCategoryBonus });
+    if (overlap >= 1 || candidate.urgency === 'flash') {
+      scoredRelated.push({ story: candidate, score: overlap * 2 + 0.5 });
+    }
+  }
+
+  // Pass 2: fill remaining scan budget with cross-category items
+  for (let i = 0; i < allRiverItems.length && scanned < MAX_SCAN; i++) {
+    const candidate = allRiverItems[i];
+    if (candidate.id === item.id || candidate.category === item.category) continue;
+    scanned++;
+    const candTokens = getOrComputeItemIntelligence(candidate).tokens;
+    let overlap = 0;
+    for (const t of targetTokens) {
+      if (candTokens.has(t)) overlap++;
+    }
+    if (overlap >= 1) {
+      scoredRelated.push({ story: candidate, score: overlap * 2 });
     }
   }
 

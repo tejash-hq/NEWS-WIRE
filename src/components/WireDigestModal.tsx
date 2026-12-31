@@ -74,10 +74,15 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
       aria-label="1-Hour Wire Digest"
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.98 }}
-        animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.98 }}
-        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        initial={{ opacity: 0, scale: 0.96, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{
+          opacity: 0,
+          scale: 0.97,
+          y: 4,
+          transition: { duration: 0.12, ease: [0.32, 0, 0.67, 0] },
+        }}
+        transition={{ type: 'spring', stiffness: 500, damping: 36, mass: 0.8 }}
         className="relative w-full max-w-4xl bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl overflow-hidden flex flex-col max-h-[90dvh] theme-surface"
         style={{ boxShadow: 'var(--shadow-elevated)', willChange: 'transform, opacity' }}
       >
