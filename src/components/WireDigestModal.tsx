@@ -154,11 +154,49 @@ export const WireDigestModal: React.FC<WireDigestModalProps> = ({
         <div className="p-5 overflow-y-auto overscroll-y-contain space-y-6 flex-1">
           {/* Desk Pulse Overview */}
           <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-              <h3 className="font-display font-extrabold text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                DESK PULSE OVERVIEW
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <h3 className="font-display font-extrabold text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  DESK PULSE OVERVIEW
+                </h3>
+              </div>
+              {digest.regimePulse && (
+                <span
+                  title={digest.regimePulse.summary}
+                  className="font-display inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap"
+                  style={
+                    digest.regimePulse.tone === 'positive'
+                      ? {
+                          color: 'var(--accent-positive)',
+                          backgroundColor: 'var(--accent-positive-soft)',
+                          borderColor: 'var(--accent-positive-border)',
+                        }
+                      : digest.regimePulse.tone === 'urgent'
+                      ? {
+                          color: 'var(--accent-urgent)',
+                          backgroundColor: 'var(--accent-urgent-soft)',
+                          borderColor: 'var(--accent-urgent-border)',
+                        }
+                      : digest.regimePulse.tone === 'warning'
+                      ? {
+                          color: 'var(--accent-warning)',
+                          backgroundColor: 'var(--accent-warning-soft)',
+                          borderColor: 'var(--accent-warning-border)',
+                        }
+                      : {
+                          color: 'var(--text-secondary)',
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border-subtle)',
+                        }
+                  }
+                >
+                  <span>{digest.regimePulse.label}</span>
+                  <span className="font-body font-bold opacity-85">
+                    ▲ {digest.regimePulse.bullishCount} / ▼ {digest.regimePulse.bearishCount}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

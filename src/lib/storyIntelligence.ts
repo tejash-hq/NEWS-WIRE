@@ -1,5 +1,14 @@
 import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types.js';
 import { classifyStoryCategory } from './categoryClassifier.js';
+import {
+  registerBrainCanonicalKeyFn,
+  observeClustersForScoopLedger,
+  getLatestPpmiGraph,
+  expandTokensViaPpmi,
+  computeDeskRegimePulse,
+} from './livingBrainEngine.js';
+
+registerBrainCanonicalKeyFn((source) => getPublisherMeta(source).canonicalKey);
 
 // Strict English-only script gatekeeper: rejects Devanagari (Hindi), Indic, Arabic, and CJK scripts
 export const NON_ENGLISH_SCRIPT_REGEX = /[\u0900-\u097F\u0980-\u0DFF\u0600-\u06FF\u4E00-\u9FFF]/;
@@ -1458,7 +1467,7 @@ export function processNewsRiver(
   // Clusters are already populated from descending publishedMs order; sort once using cached cluster.publishedMs
   clusters.sort((a, b) => b.publishedMs - a.publishedMs);
 
-  return clusters.map((c) => {
+  const finalClusters = clusters.map((c) => {
     const altSources: ClusteredSource[] = [];
     for (const v of c.sourcesMap.values()) {
       if (v.id !== c.master.id) {
@@ -1488,6 +1497,9 @@ export function processNewsRiver(
         : buildItemSearchText(finalized),
     };
   });
+
+  observeClustersForScoopLedger(finalClusters, (src) => getPublisherMeta(src).canonicalKey);
+  return finalClusters;
 }
 
 function splitCleanSentences(text: string): string[] {
@@ -1555,6 +1567,12 @@ export function buildDeterministicBrief(
       : [item.title];
 
   const targetTokens = getOrComputeItemIntelligence(item).tokens;
+  const ppmiExpanded = expandTokensViaPpmi(
+    Array.from(targetTokens),
+    getLatestPpmiGraph(),
+    6
+  );
+  const semanticTokens = ppmiExpanded.map((e) => e.token);
   const scoredRelated: { story: NewsItem; score: number }[] = [];
   const MAX_SCAN = 350;
   let scanned = 0;
@@ -1569,8 +1587,13 @@ export function buildDeterministicBrief(
     for (const t of targetTokens) {
       if (candTokens.has(t)) overlap++;
     }
-    if (overlap >= 1 || candidate.urgency === 'flash') {
-      scoredRelated.push({ story: candidate, score: overlap * 2 + 0.5 });
+    let semanticHits = 0;
+    for (let s = 0; s < semanticTokens.length; s++) {
+      if (candTokens.has(semanticTokens[s])) semanticHits++;
+    }
+    const weightedOverlap = overlap + semanticHits * 0.55;
+    if (weightedOverlap >= 0.55 || candidate.urgency === 'flash') {
+      scoredRelated.push({ story: candidate, score: weightedOverlap * 2 + 0.5 });
     }
   }
 
@@ -1584,8 +1607,13 @@ export function buildDeterministicBrief(
     for (const t of targetTokens) {
       if (candTokens.has(t)) overlap++;
     }
-    if (overlap >= 1) {
-      scoredRelated.push({ story: candidate, score: overlap * 2 });
+    let semanticHits = 0;
+    for (let s = 0; s < semanticTokens.length; s++) {
+      if (candTokens.has(semanticTokens[s])) semanticHits++;
+    }
+    const weightedOverlap = overlap + semanticHits * 0.55;
+    if (weightedOverlap >= 0.55) {
+      scoredRelated.push({ story: candidate, score: weightedOverlap * 2 });
     }
   }
 
@@ -1748,6 +1776,7 @@ export function buildWireDigest(
     topMultiSourceStories,
     categoryBreakdown,
     audioScript: audioLines.join(' '),
+    regimePulse: computeDeskRegimePulse(windowItems),
   };
 }
 

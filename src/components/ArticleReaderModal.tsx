@@ -7,6 +7,7 @@ import {
   getPublisherMeta,
   buildDeterministicBrief,
   formatCategoryLabel,
+  extractMacroFigures,
 } from '../lib/storyIntelligence';
 import { getSafeExternalUrl } from '../lib/urlUtils';
 import { speechController } from '../lib/speechController';
@@ -14,6 +15,10 @@ import {
   synthesizeClusterTextRankBrief,
   recordUserStoryAffinity,
 } from '../lib/wireQuantEngine';
+import {
+  computeTimelineInformationGain,
+  type TimelineDeltaInsight,
+} from '../lib/livingBrainEngine';
 import { triggerHaptic } from '../lib/haptics';
 import {
   X,
@@ -470,6 +475,19 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         ? `${totalSources} wires across ${totalSpanMin} ${totalSpanMin === 1 ? 'min' : 'mins'}`
         : `${totalSources} wires across ${Math.floor(totalSpanMin / 60)}h ${totalSpanMin % 60}m`;
 
+    const deltaMap = computeTimelineInformationGain(
+      asc.map((entry) => {
+        const matched = entry.id === item.id ? item : riverStoryById.get(entry.id) || null;
+        return {
+          id: entry.id,
+          title: entry.title,
+          summary: matched?.summary || '',
+          source: entry.source,
+        };
+      }),
+      extractMacroFigures
+    );
+
     const entries = asc.map((entry, idx) => {
       const currTs = new Date(entry.publishedAt).getTime() || originTs;
       const prevTs = idx > 0 ? new Date(asc[idx - 1].publishedAt).getTime() || originTs : currTs;
@@ -477,12 +495,14 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       const deltaFromPrevMin = Math.max(0, Math.round((currTs - prevTs) / 60000));
       const isCurrent = entry.id === item.id;
       const matchedStory = isCurrent ? item : riverStoryById.get(entry.id) || null;
+      const deltaInsight: TimelineDeltaInsight | null = deltaMap.get(entry.id) || null;
       return {
         ...entry,
         isOrigin: idx === 0,
         isLatest: idx === asc.length - 1,
         isCurrent,
         matchedStory,
+        deltaInsight,
         deltaFromOriginMin,
         deltaFromPrevMin,
         elapsedTag: formatElapsedTag(deltaFromOriginMin),
@@ -992,6 +1012,20 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                     ? `${node.elapsedTag} · LATEST UPDATE`
                                     : `${node.elapsedTag} · ${node.stepLabel}`}
                                 </span>
+                                {!node.isOrigin && node.deltaInsight && (
+                                  <span
+                                    className={`font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded border max-w-full truncate ${
+                                      node.deltaInsight.kind === 'new_data'
+                                        ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                        : node.deltaInsight.kind === 'new_angle'
+                                        ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                                        : 'text-[var(--text-muted)] bg-[var(--bg-surface)] border-[var(--border-subtle)] opacity-80'
+                                    }`}
+                                    title={node.deltaInsight.badgeLabel}
+                                  >
+                                    {node.deltaInsight.badgeLabel}
+                                  </span>
+                                )}
                                 {node.isCurrent && (
                                   <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]">
                                     READING
@@ -1265,6 +1299,20 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                     ? `${entry.elapsedTag} · LATEST UPDATE`
                                     : `${entry.elapsedTag} · ${entry.stepLabel}`}
                                 </span>
+                                {!entry.isOrigin && entry.deltaInsight && (
+                                  <span
+                                    className={`font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded border max-w-full truncate ${
+                                      entry.deltaInsight.kind === 'new_data'
+                                        ? 'bg-[var(--accent-positive-soft)] text-[var(--accent-positive)] border-[var(--accent-positive-border)]'
+                                        : entry.deltaInsight.kind === 'new_angle'
+                                        ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] border-[var(--accent-primary-border)]'
+                                        : 'text-[var(--text-muted)] bg-[var(--bg-surface)] border-[var(--border-subtle)] opacity-80'
+                                    }`}
+                                    title={entry.deltaInsight.badgeLabel}
+                                  >
+                                    {entry.deltaInsight.badgeLabel}
+                                  </span>
+                                )}
                                 {entry.isCurrent && (
                                   <span className="font-display text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-[var(--accent-primary-fg)]">
                                     READING

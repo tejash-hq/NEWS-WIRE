@@ -1,6 +1,17 @@
 import { NewsItem } from '../types';
 import { processNewsRiver } from '../lib/storyIntelligence';
-import { computeTopicVelocitySpikes, TopicSpikeEntry } from '../lib/wireQuantEngine';
+import {
+  computeTopicVelocitySpikes,
+  tokenizeQuantText,
+  TopicSpikeEntry,
+} from '../lib/wireQuantEngine';
+import {
+  initLivingBrainFromIdb,
+  buildPpmiSemanticGraph,
+} from '../lib/livingBrainEngine';
+
+// Hydrate persisted Living Brain state inside the worker (zero window/localStorage access)
+void initLivingBrainFromIdb();
 
 export interface WireIntelWorkerRequest {
   requestId: number;
@@ -23,6 +34,7 @@ self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
     skipClustering: true,
   });
   const clusteredRiver = processNewsRiver(items, watchlistKeywords, mutedSources);
+  buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
   const topicSpikes = computeTopicVelocitySpikes(clusteredRiver, nowMs);
 
   const response: WireIntelWorkerResponse = {

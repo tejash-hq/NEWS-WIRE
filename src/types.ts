@@ -216,4 +216,5 @@ export interface WireDigestData {
   })[];
   categoryBreakdown: WireDigestCategoryGroup[];
   audioScript: string;
+  regimePulse?: import('./lib/livingBrainEngine').DeskRegimePulse;
 }

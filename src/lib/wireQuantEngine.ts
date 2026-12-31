@@ -1,5 +1,19 @@
 import { NewsCategory, NewsItem } from '../types.js';
 import { getPublisherMeta } from './storyIntelligence.js';
+import {
+  initLivingBrainFromIdb,
+  getIstSessionBucket,
+  extractBanditFeatures,
+  scoreStoryWithLinUCB,
+  trainBanditOnline,
+  buildPpmiSemanticGraph,
+  expandTokensViaPpmi,
+  getPublisherBayesianScoopScore,
+  type PpmiGraph,
+} from './livingBrainEngine.js';
+
+// Kick off non-blocking IndexedDB hydration (safe in both Window and Web Worker)
+void initLivingBrainFromIdb();
 
 export const QUANT_AFFINITY_STORAGE_KEY = 'live_wire_quant_affinity_v1';
 const MAX_AFFINITY_TOKENS = 80;
@@ -479,8 +493,8 @@ export function computeTopicVelocitySpikes(
   return scored.slice(0, maxResults).map((s) => s.entry);
 }
 
-// --- Shared lightweight tokenization for TextRank & BM25 ---
-function tokenizeQuantText(text: string): string[] {
+// --- Shared lightweight tokenization for TextRank, BM25 & PPMI ---
+export function tokenizeQuantText(text: string): string[] {
   if (!text) return [];
   const raw = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/);
   const tokens: string[] = [];
@@ -862,8 +876,13 @@ function persistAffinityProfile(profile: UserAffinityProfile): void {
   }
 }
 
+export function recordLivingBrainFeedback(item: NewsItem, reward: number): void {
+  if (!item?.title || !Number.isFinite(reward) || reward === 0) return;
+  trainBanditOnline(item, reward);
+}
+
 export function recordUserStoryAffinity(
-  item: Pick<NewsItem, 'title' | 'category' | 'source' | 'tags'>,
+  item: Pick<NewsItem, 'title' | 'category' | 'source' | 'tags'> & Partial<NewsItem>,
   weight = 1.0
 ): void {
   if (typeof window === 'undefined' || !item?.title || !Number.isFinite(weight) || weight === 0) {
@@ -911,6 +930,31 @@ export function recordUserStoryAffinity(
     publishers: pruneMapWeights(nextPublishers, 40, 1),
     updatedAt: Date.now(),
   });
+
+  // Forward signal to the 10-D Diagonal LinUCB contextual bandit
+  const banditItem: NewsItem = {
+    id: item.id || '',
+    title: item.title,
+    summary: item.summary || '',
+    fullContent: item.fullContent || '',
+    source: item.source,
+    category: item.category,
+    urgency: item.urgency || 'standard',
+    timestamp: item.timestamp || '',
+    publishedAt: item.publishedAt || new Date().toISOString(),
+    url: item.url || '',
+    readTime: item.readTime || '1 min read',
+    keyTakeaways: item.keyTakeaways || [],
+    tags: item.tags || [],
+    impactScore: item.impactScore ?? 5,
+    author: item.author || item.source,
+    clusteredSources: item.clusteredSources,
+    velocityWiresCount: item.velocityWiresCount,
+    isSurge: item.isSurge,
+    signalTags: item.signalTags,
+    extractedFigures: item.extractedFigures,
+  };
+  trainBanditOnline(banditItem, weight);
 }
 
 export function recordPublisherNegativeAffinity(sourceKey: string, weight = -3.0): void {
@@ -927,6 +971,25 @@ export function recordPublisherNegativeAffinity(sourceKey: string, weight = -3.0
     publishers: pruneMapWeights(nextPublishers, 40, 1),
     updatedAt: Date.now(),
   });
+
+  const muteCarrier: NewsItem = {
+    id: `mute:${key}`,
+    title: sourceKey,
+    summary: '',
+    fullContent: '',
+    source: sourceKey,
+    category: 'all',
+    urgency: 'standard',
+    timestamp: '',
+    publishedAt: new Date().toISOString(),
+    url: '',
+    readTime: '1 min read',
+    keyTakeaways: [],
+    tags: [],
+    impactScore: 1,
+    author: sourceKey,
+  };
+  trainBanditOnline(muteCarrier, -1.2, { tokenAffinityNorm: -1 });
 }
 
 // --- Algorithm 3: Okapi BM25 Corpus Index & Catch-Up Priority Ranker ---
@@ -1038,9 +1101,74 @@ function computeAffinityBoost(item: NewsItem, profile: UserAffinityProfile): num
   return clampWeight(boost, -2.2, 2.8);
 }
 
+// Memoized PPMI graph cache to avoid rebuilding on every filter/keystroke (<1.8ms when rebuilt)
+let cachedPpmiGraph: PpmiGraph | null = null;
+let cachedPpmiLen = -1;
+let cachedPpmiHeadId = '';
+
+function getOrBuildPpmiGraph(corpus: NewsItem[]): PpmiGraph {
+  const headId = corpus[0]?.id || '';
+  if (cachedPpmiGraph && cachedPpmiLen === corpus.length && cachedPpmiHeadId === headId) {
+    return cachedPpmiGraph;
+  }
+  const graph = buildPpmiSemanticGraph(corpus, tokenizeQuantText);
+  cachedPpmiGraph = graph;
+  cachedPpmiLen = corpus.length;
+  cachedPpmiHeadId = headId;
+  return graph;
+}
+
+function scoreBm25WithPpmiExpansion(
+  item: Pick<NewsItem, 'title' | 'summary' | 'tags'>,
+  titleToks: string[],
+  queryTokens: string[],
+  expandedTerms: { token: string; weight: number }[],
+  corpusIndex: Bm25CorpusIndex
+): { exactScore: number; semanticScore: number } {
+  if ((queryTokens.length === 0 && expandedTerms.length === 0) || corpusIndex.docCount === 0) {
+    return { exactScore: 0, semanticScore: 0 };
+  }
+
+  const bodyToks = tokenizeQuantText(`${item.summary || ''} ${(item.tags || []).join(' ')}`);
+  const tfMap = new Map<string, number>();
+  for (let i = 0; i < titleToks.length; i++) {
+    const t = titleToks[i];
+    tfMap.set(t, (tfMap.get(t) || 0) + 2.2);
+  }
+  for (let i = 0; i < bodyToks.length; i++) {
+    const t = bodyToks[i];
+    tfMap.set(t, (tfMap.get(t) || 0) + 1.0);
+  }
+
+  const dl = titleToks.length * 2.2 + bodyToks.length;
+  const norm = BM25_K1 * (1 - BM25_B + BM25_B * (dl / Math.max(1, corpusIndex.avgdl * 2.2)));
+  const defaultIdf = Math.log(1 + (corpusIndex.docCount + 0.5) / 0.5);
+
+  let exactScore = 0;
+  for (let q = 0; q < queryTokens.length; q++) {
+    const term = queryTokens[q];
+    const tf = tfMap.get(term);
+    if (!tf) continue;
+    const idf = corpusIndex.idfMap.get(term) ?? defaultIdf;
+    exactScore += idf * ((tf * (BM25_K1 + 1)) / (tf + norm));
+  }
+
+  let semanticScore = 0;
+  for (let e = 0; e < expandedTerms.length; e++) {
+    const { token, weight } = expandedTerms[e];
+    const tf = tfMap.get(token);
+    if (!tf) continue;
+    const idf = corpusIndex.idfMap.get(token) ?? defaultIdf;
+    semanticScore += 0.42 * weight * idf * ((tf * (BM25_K1 + 1)) / (tf + norm));
+  }
+
+  return { exactScore, semanticScore };
+}
+
 /**
- * Ranks filtered river items using Okapi BM25 + Exponential Time-Decay (2.5h half-life)
- * + Multi-Wire Corroboration + Signal Density + Local Desk Affinity.
+ * Ranks filtered river items using Okapi BM25 + PPMI Semantic Query Expansion
+ * + Exponential Time-Decay (2.5h half-life) + Multi-Wire Corroboration
+ * + Bayesian Publisher First-Mover Ledger + 10-D Diagonal LinUCB Contextual Bandit.
  */
 export function rankRiverByPriority(
   items: NewsItem[],
@@ -1056,10 +1184,19 @@ export function rankRiverByPriority(
   }
 
   const nowMs = options?.nowMs ?? Date.now();
+  const sessionBucket = getIstSessionBucket(nowMs);
   const profile = options?.affinityProfile ?? loadAffinityProfile();
-  const corpusIndex = buildBm25CorpusIndex(corpusItems.length > 0 ? corpusItems : items);
+  const activeCorpus = corpusItems.length > 0 ? corpusItems : items;
+  const corpusIndex = buildBm25CorpusIndex(activeCorpus);
+  const ppmiGraph = getOrBuildPpmiGraph(activeCorpus);
   const queryTokens = Array.from(new Set(tokenizeQuantText(options?.searchQuery || '')));
   const hasQuery = queryTokens.length > 0;
+  const expandedQueryTerms = hasQuery
+    ? expandTokensViaPpmi(queryTokens, ppmiGraph, 5)
+    : [];
+
+  const canonicalKeyFn = (src: string) => getPublisherMeta(src).canonicalKey;
+  const pubScoopCache = new Map<string, { score: number; isProvenFirstMover: boolean }>();
 
   const scored = new Array<{
     item: NewsItem;
@@ -1095,7 +1232,37 @@ export function rankRiverByPriority(
     const affinityBoost = computeAffinityBoost(item, profile);
     const watchlistAndAffinityScore = (hasWatchlist ? 3.8 : 0) + affinityBoost;
 
-    const bm25Boost = hasQuery ? scoreBm25Search(item, queryTokens, corpusIndex) * 1.85 : 0;
+    let bm25Boost = 0;
+    let semanticBoost = 0;
+    if (hasQuery) {
+      const bm25Res = scoreBm25WithPpmiExpansion(
+        item,
+        titleToks,
+        queryTokens,
+        expandedQueryTerms,
+        corpusIndex
+      );
+      bm25Boost = bm25Res.exactScore * 1.85;
+      semanticBoost = bm25Res.semanticScore * 1.85;
+    }
+
+    let scoopInfo = pubScoopCache.get(item.source);
+    if (!scoopInfo) {
+      scoopInfo = getPublisherBayesianScoopScore(item.source, canonicalKeyFn);
+      pubScoopCache.set(item.source, scoopInfo);
+    }
+
+    const tokenAffinityNorm = clampWeight(affinityBoost / 2.2, -1, 1);
+    const semanticQuerySim = hasQuery ? Math.min(1, semanticBoost / 3.0) : 0;
+    const banditFeatures = extractBanditFeatures(item, {
+      tokenAffinityNorm,
+      scoopScore: scoopInfo.score,
+      semanticQuerySim,
+      sessionBucket,
+      nowMs,
+    });
+    const linUcb = scoreStoryWithLinUCB(banditFeatures);
+    const scoopBonus = scoopInfo.isProvenFirstMover ? 0.85 : (scoopInfo.score - 0.333) * 1.1;
 
     const rawScore =
       (1.0 +
@@ -1103,18 +1270,26 @@ export function rankRiverByPriority(
         urgencyScore +
         infoDensityScore +
         watchlistAndAffinityScore +
-        bm25Boost) *
+        bm25Boost +
+        semanticBoost +
+        scoopBonus +
+        linUcb.total * 0.55) *
       (0.22 + 0.78 * decay);
 
     const displayScore = Math.min(99, Math.max(1, Math.round(99 * (1 - Math.exp(-rawScore / 8.5)))));
 
     const reasons: string[] = [];
     if (bm25Boost >= 1.5) reasons.push('BM25');
+    if (semanticBoost >= 0.45 && bm25Boost < 1.5) reasons.push('SEMANTIC');
     if (item.isSurge) reasons.push(`${wireCount}W SURGE`);
     else if (wireCount >= 2) reasons.push(`${wireCount}W`);
+    if (scoopInfo.isProvenFirstMover) reasons.push('1ST MOVER');
     if (item.urgency === 'flash') reasons.push('FLASH');
     if (hasWatchlist) reasons.push('WATCHLIST');
     if (signalCount > 0) reasons.push(item.signalTags![0]);
+    if (reasons.length < 2 && linUcb.exploreUcb >= 0.14 && banditFeatures[8] >= 0.9) {
+      reasons.push('NOVEL');
+    }
     if (reasons.length === 0 && affinityBoost >= 0.7) reasons.push('AFFINITY');
 
     const reasonText =

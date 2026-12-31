@@ -1,6 +1,7 @@
 import React from 'react';
 import { TrendingUp, X } from 'lucide-react';
 import { TopicSpikeEntry } from '../lib/wireQuantEngine';
+import { getTopPpmiNeighborsForTerm } from '../lib/livingBrainEngine';
 
 interface TopicSpikeBarProps {
   spikes: TopicSpikeEntry[];
@@ -85,6 +86,13 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
               const isActive = activeLower !== '' && activeLower === spike.term.toLowerCase();
               const isExtreme = spike.zScore >= 3.0;
 
+              const neighbors = getTopPpmiNeighborsForTerm(spike.term, 3);
+              const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)`;
+              const tooltipTitle =
+                neighbors.length > 0
+                  ? `${baseTitle} · Co-moving on wire: ${neighbors.join(', ')}`
+                  : baseTitle;
+
               return (
                 <button
                   key={spike.normalizedKey}
@@ -97,7 +105,7 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
                       ? 'bg-[var(--accent-primary-soft)]'
                       : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
                   }`}
-                  title={`${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)`}
+                  title={tooltipTitle}
                 >
                   <span className="font-display font-bold text-[10px] tracking-tight text-[var(--text-primary)]">
                     {spike.term}

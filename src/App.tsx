@@ -46,6 +46,7 @@ import { speechController } from './lib/speechController';
 import { triggerHaptic } from './lib/haptics';
 import { rocketScrollToTop } from './lib/scrollUtils';
 import { loadRiverFromIndexedDb, saveRiverToIndexedDb } from './lib/riverIndexedDb';
+import { initLivingBrainFromIdb } from './lib/livingBrainEngine';
 import type {
   WireIntelWorkerRequest,
   WireIntelWorkerResponse,
@@ -750,8 +751,9 @@ export default function App() {
     latestPublishedMsRef.current = maxTs;
   }, [items]);
 
-  // Hydrate up to 2,500 cached dispatches asynchronously from IndexedDB without blocking 0ms first paint
+  // Hydrate Living Brain state + up to 2,500 cached dispatches asynchronously from IndexedDB without blocking 0ms first paint
   useEffect(() => {
+    void initLivingBrainFromIdb();
     let cancelled = false;
     void loadRiverFromIndexedDb().then((idbItems) => {
       if (cancelled || idbItems.length === 0) return;
