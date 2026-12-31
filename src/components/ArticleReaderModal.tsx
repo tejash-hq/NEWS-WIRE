@@ -573,7 +573,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
         onClick={() => {
           speechController.stop('reader');
           onClose();
@@ -587,16 +587,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         role="complementary"
         aria-label="Dispatch Slide-Over Reader"
         initial={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
-        animate={{
-          x: 0,
-          y: 0,
-          transition: { type: 'spring', stiffness: 460, damping: 38, mass: 0.85 },
-        }}
-        exit={
-          isMobileSheet
-            ? { y: '100%', x: 0, transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] } }
-            : { x: '100%', y: 0, transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] } }
-        }
+        animate={{ x: 0, y: 0 }}
+        exit={isMobileSheet ? { y: '100%', x: 0 } : { x: '100%', y: 0 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
         onTouchStart={(e) => handleSheetTouchStart(e, false)}
         onTouchMove={handleSheetTouchMove}
         onTouchEnd={handleSheetTouchEnd}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence } from 'motion/react';
 import {
@@ -2020,6 +2020,7 @@ export default function App() {
         setAlertInbox(next);
         if (browserNotifEnabledRef.current) {
           sendBrowserAlertNotification(added[0], (entryId) => {
+            captureMainPositionBeforeSplit();
             setSelectedStoryId(entryId);
             setAlertInbox((curr) => {
               const updated = curr.map((e) => (e.id === entryId ? { ...e, read: true } : e));
@@ -2086,6 +2087,7 @@ export default function App() {
         saveAlertInbox(next);
         return next;
       });
+      captureMainPositionBeforeSplit();
       setSelectedStoryId(entry.id);
     },
     []
@@ -2401,6 +2403,7 @@ export default function App() {
           setIsSourceStatusOpen(false);
         } else if (selectedStoryId) {
           speechController.stop('reader');
+          captureMainPositionBeforeSplit();
           setSelectedStoryId(null);
         }
         return;
@@ -2451,8 +2454,10 @@ export default function App() {
         if (!targetStory) return;
         setFocusedIndex(activeIdx);
         if (selectedStoryId === targetStory.id) {
+          captureMainPositionBeforeSplit();
           setSelectedStoryId(null);
         } else {
+          captureMainPositionBeforeSplit();
           setSelectedStoryId(targetStory.id);
         }
         return;
@@ -2505,18 +2510,126 @@ export default function App() {
   }, [savedSnapshots]);
 
   const isSplitOpen = Boolean(selectedStory);
-  const [isSplitLayoutDocked, setIsSplitLayoutDocked] = useState<boolean>(false);
+  const riverViewportRef = useRef<HTMLDivElement | null>(null);
+  const riverMainRef = useRef<HTMLElement | null>(null);
+  const riverFooterRef = useRef<HTMLDivElement | null>(null);
+  const prevIsSplitOpenRef = useRef<boolean>(false);
+  const prevMainRectLeftRef = useRef<number | null>(null);
+  const prevFooterRectLeftRef = useRef<number | null>(null);
+  const mainGlideAnimRef = useRef<Animation | null>(null);
+  const footerGlideAnimRef = useRef<Animation | null>(null);
 
-  // Dock river/footer padding only AFTER the side reader finishes sliding in to avoid per-frame reflow thrashing
+  const captureMainPositionBeforeSplit = useCallback(() => {
+    if (riverMainRef.current) {
+      prevMainRectLeftRef.current = riverMainRef.current.getBoundingClientRect().left;
+    }
+    if (riverFooterRef.current) {
+      prevFooterRectLeftRef.current = riverFooterRef.current.getBoundingClientRect().left;
+    }
+  }, []);
+
+  // Keep resting rect cache fresh on mount and viewport resize
   useEffect(() => {
-    if (!isSplitOpen) {
-      setIsSplitLayoutDocked(false);
+    if (typeof window === 'undefined') return;
+    captureMainPositionBeforeSplit();
+    const onResize = () => captureMainPositionBeforeSplit();
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, [captureMainPositionBeforeSplit]);
+
+  // Single-commit 120 FPS GPU FLIP glide on Desktop (lg+) locked to drawer's 280ms curve
+  useLayoutEffect(() => {
+    const mainEl = riverMainRef.current;
+    const footerEl = riverFooterRef.current;
+    const prevOpen = prevIsSplitOpenRef.current;
+    prevIsSplitOpenRef.current = isSplitOpen;
+
+    if (!mainEl) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const isDesktopSplit = typeof window !== 'undefined' && window.innerWidth >= 1024;
+
+    if (!isDesktopSplit || prefersReducedMotion) {
+      mainGlideAnimRef.current?.cancel();
+      mainGlideAnimRef.current = null;
+      footerGlideAnimRef.current?.cancel();
+      footerGlideAnimRef.current = null;
+      prevMainRectLeftRef.current = mainEl.getBoundingClientRect().left;
+      if (footerEl) {
+        prevFooterRectLeftRef.current = footerEl.getBoundingClientRect().left;
+      }
       return;
     }
-    const timer = window.setTimeout(() => {
-      setIsSplitLayoutDocked(true);
-    }, 190);
-    return () => window.clearTimeout(timer);
+
+    if (prevOpen === isSplitOpen) {
+      prevMainRectLeftRef.current = mainEl.getBoundingClientRect().left;
+      if (footerEl) {
+        prevFooterRectLeftRef.current = footerEl.getBoundingClientRect().left;
+      }
+      return;
+    }
+
+    mainGlideAnimRef.current?.cancel();
+    footerGlideAnimRef.current?.cancel();
+
+    const afterMainLeft = mainEl.getBoundingClientRect().left;
+    const beforeMainLeft = prevMainRectLeftRef.current;
+    let mainDeltaX = beforeMainLeft !== null ? beforeMainLeft - afterMainLeft : 0;
+    // Smart left-flush laptop fallback (1024px–1860px) so river still glides harmoniously
+    if (Math.abs(mainDeltaX) < 6) {
+      mainDeltaX = isSplitOpen ? 36 : -36;
+    }
+    prevMainRectLeftRef.current = afterMainLeft;
+
+    if (typeof mainEl.animate === 'function') {
+      const anim = mainEl.animate(
+        [
+          { transform: `translate3d(${mainDeltaX}px, 0, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        {
+          duration: 280,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        }
+      );
+      mainGlideAnimRef.current = anim;
+      anim.onfinish = () => {
+        if (mainGlideAnimRef.current === anim) {
+          mainGlideAnimRef.current = null;
+        }
+      };
+    }
+
+    if (footerEl && typeof footerEl.animate === 'function') {
+      const afterFooterLeft = footerEl.getBoundingClientRect().left;
+      const beforeFooterLeft = prevFooterRectLeftRef.current;
+      let footerDeltaX = beforeFooterLeft !== null ? beforeFooterLeft - afterFooterLeft : 0;
+      if (Math.abs(footerDeltaX) < 6) {
+        footerDeltaX = isSplitOpen ? 36 : -36;
+      }
+      prevFooterRectLeftRef.current = afterFooterLeft;
+
+      const fAnim = footerEl.animate(
+        [
+          { transform: `translate3d(${footerDeltaX}px, 0, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        {
+          duration: 280,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        }
+      );
+      footerGlideAnimRef.current = fAnim;
+      fAnim.onfinish = () => {
+        if (footerGlideAnimRef.current === fAnim) {
+          footerGlideAnimRef.current = null;
+        }
+      };
+    }
   }, [isSplitOpen]);
 
   // 1:1 scroll-coupled sticky header physics on phones (<768px) with zero blank gap
@@ -2689,6 +2802,7 @@ export default function App() {
         onOpenStory={(story) => {
           const idx = filteredItems.findIndex((i) => i.id === story.id);
           if (idx >= 0) setFocusedIndex(idx);
+          captureMainPositionBeforeSplit();
           setSelectedStoryId(story.id);
         }}
       />
@@ -2777,8 +2891,15 @@ export default function App() {
       )}
 
       {/* Main Split-Capable River Viewport */}
-      <div className={`flex-1 ${isSplitLayoutDocked ? 'lg:pr-[40%]' : ''}`}>
-        <main className="max-w-[1840px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
+      <div
+        ref={riverViewportRef}
+        className={`flex-1 ${isSplitOpen ? 'lg:pr-[40%]' : ''}`}
+      >
+        <main
+          ref={riverMainRef}
+          data-pwa-sheet-open={isSplitOpen ? 'true' : 'false'}
+          className="wire-pwa-river-stage max-w-[1840px] w-full mx-auto px-3 sm:px-4 py-4 sm:py-5"
+        >
           <NewsRiverList
             items={filteredItems}
             wallItems={wallItems}
@@ -2791,6 +2912,7 @@ export default function App() {
                 triggerHaptic('light');
               }
               if (typeof idx === 'number') setFocusedIndex(idx);
+              captureMainPositionBeforeSplit();
               setSelectedStoryId(story.id);
             }}
             onToggleBookmark={handleToggleBookmark}
@@ -2861,7 +2983,10 @@ export default function App() {
           <ArticleReaderModal
             key="article-reader-drawer"
             item={selectedStory}
-            onClose={() => setSelectedStoryId(null)}
+            onClose={() => {
+              captureMainPositionBeforeSplit();
+              setSelectedStoryId(null);
+            }}
             onToggleBookmark={(id) => handleToggleBookmark(id)}
             allRiverItems={processedRiver}
             rawRiverItems={rawRiverWithBookmarks}
@@ -2886,6 +3011,7 @@ export default function App() {
             onOpenStory={(story) => {
               const idx = filteredItems.findIndex((i) => i.id === story.id);
               if (idx >= 0) setFocusedIndex(idx);
+              captureMainPositionBeforeSplit();
               setSelectedStoryId(story.id);
             }}
           />
@@ -2900,6 +3026,7 @@ export default function App() {
             items={bookmarkedItems}
             onClose={() => setIsBookmarksOpen(false)}
             onOpenStory={(story) => {
+              captureMainPositionBeforeSplit();
               setSelectedStoryId(story.id);
             }}
             onRemoveBookmark={(id) => handleToggleBookmark(id)}
@@ -2926,10 +3053,13 @@ export default function App() {
       {/* Broadcast Footer (extra bottom clearance above mobile thumb nav) */}
       <footer
         className={`mt-auto border-t border-[var(--border-subtle)] py-5 pb-20 md:pb-5 px-4 text-xs bg-[var(--bg-surface)] text-[var(--text-muted)] theme-surface ${
-          isSplitLayoutDocked ? 'lg:pr-[40%]' : ''
+          isSplitOpen ? 'lg:pr-[40%]' : ''
         }`}
       >
-        <div className="max-w-[1840px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+        <div
+          ref={riverFooterRef}
+          className="max-w-[1840px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2"
+        >
           <div className="flex items-center gap-2">
             <span className="font-display font-black uppercase tracking-tight text-[var(--text-primary)]">
               LIVE WIRE
