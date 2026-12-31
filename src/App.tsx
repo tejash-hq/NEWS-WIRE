@@ -34,7 +34,6 @@ import {
   applyFloodGuardPacing,
   isValidEditorialNewsItem,
 } from './lib/storyIntelligence';
-import { classifyStoryCategory } from './lib/categoryClassifier';
 import { matchesTickerSymbol } from './lib/tickerIntelligence';
 import {
   computeTopicVelocitySpikes,
@@ -47,7 +46,11 @@ import { speechController } from './lib/speechController';
 import { triggerHaptic } from './lib/haptics';
 import { rocketScrollToTop } from './lib/scrollUtils';
 import { loadRiverFromIndexedDb, saveRiverToIndexedDb } from './lib/riverIndexedDb';
-import { initLivingBrainFromIdb } from './lib/livingBrainEngine';
+import {
+  initLivingBrainFromIdb,
+  hydratePpmiGraphOnMain,
+  mergeWorkerScoopStatsOnMain,
+} from './lib/livingBrainEngine';
 import type {
   WireIntelWorkerRequest,
   WireIntelWorkerResponse,
@@ -155,20 +158,20 @@ function loadCachedRiverItems(): NewsItem[] {
             isValidEditorialNewsItem(it)
         )
         .map((it) => {
-          const classified = classifyStoryCategory({
-            title: it.title,
-            summary: it.summary,
-            defaultCat: it.category,
-            source: it.source,
-            subCategory: it.subCategory,
-            location: it.location,
-            isLockedFeed: !it.isGoogleNews,
-          });
-          return {
-            ...it,
-            category: classified.category,
-            subCategory: classified.subCategory ?? it.subCategory,
-          };
+          if (it.category === 'culture') {
+            return {
+              ...it,
+              category: 'entertainment' as const,
+              subCategory: it.subCategory || 'culture',
+            };
+          }
+          if (it.category === 'finance') {
+            return {
+              ...it,
+              category: 'india_markets' as const,
+            };
+          }
+          return it;
         });
       if (valid.length > 0) return valid;
     }
@@ -2007,6 +2010,8 @@ export default function App() {
           for (let i = 0; i < snapshot.length; i++) {
             byId.set(snapshot[i].id, snapshot[i]);
           }
+          hydratePpmiGraphOnMain(data.ppmiGraph);
+          mergeWorkerScoopStatsOnMain(data.scoopSnapshot);
           const rawRiver = hydratePatches(data.rawPatches, byId, false);
           const clusteredRiver = hydratePatches(data.clusterPatches, byId, true);
           React.startTransition(() => {

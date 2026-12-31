@@ -185,10 +185,8 @@ app.get('/api/news/river', async (req, res) => {
     );
     res.setHeader(
       'Cache-Control',
-      isWake
-        ? 'no-store'
-        : sinceMs
-        ? 'public, s-maxage=8, stale-while-revalidate=15'
+      isWake || sinceMs || clientCursorMs || clientBootId
+        ? 'private, no-store, max-age=0'
         : 'public, s-maxage=45, stale-while-revalidate=120'
     );
     res.json(payload);

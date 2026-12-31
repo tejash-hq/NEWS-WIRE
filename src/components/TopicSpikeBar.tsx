@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { TrendingUp, X } from 'lucide-react';
 import { TopicSpikeEntry } from '../lib/wireQuantEngine';
-import { getTopPpmiNeighborsForTerm } from '../lib/livingBrainEngine';
+import { getLatestPpmiGraph, getTopPpmiNeighborsForTerm } from '../lib/livingBrainEngine';
 
 interface TopicSpikeBarProps {
   spikes: TopicSpikeEntry[];
@@ -58,6 +58,40 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
   onClearTerm,
   onDismiss,
 }) => {
+  const graphBuiltAt = getLatestPpmiGraph()?.builtAtMs ?? 0;
+
+  const enrichedSpikes = useMemo(() => {
+    if (!spikes || spikes.length === 0) return [];
+    return spikes.map((spike) => {
+      const neighbors = getTopPpmiNeighborsForTerm(spike.term, 3);
+      const momentumGlyph =
+        spike.momentum === 'accelerating'
+          ? '▲'
+          : spike.momentum === 'cooling'
+          ? '↘'
+          : '';
+      const hawkesTitlePart =
+        typeof spike.hawkesIntensity === 'number'
+          ? ` · Hawkes λ=${spike.hawkesIntensity.toFixed(1)} (${(spike.momentum || 'active').toUpperCase()})`
+          : '';
+      const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)${hawkesTitlePart}`;
+      const tooltipTitle =
+        neighbors.length > 0
+          ? `${baseTitle} · Co-moving on wire: ${neighbors.join(', ')}`
+          : baseTitle;
+
+      return {
+        spike,
+        termLower: spike.term.toLowerCase(),
+        isExtreme: spike.zScore >= 3.0,
+        momentumGlyph,
+        tooltipTitle,
+      };
+    });
+    // graphBuiltAt invalidates cached neighbor tooltips when a new PPMI graph hydrates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spikes, graphBuiltAt]);
+
   if (!spikes || spikes.length === 0) return null;
 
   const activeLower = (activeSpikeTerm || '').trim().toLowerCase();
@@ -82,26 +116,8 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
           </div>
 
           <div className="flex-1 overflow-x-auto scrollbar-none flex items-center gap-1.5 min-w-0 py-1">
-            {spikes.map((spike) => {
-              const isActive = activeLower !== '' && activeLower === spike.term.toLowerCase();
-              const isExtreme = spike.zScore >= 3.0;
-
-              const neighbors = getTopPpmiNeighborsForTerm(spike.term, 3);
-              const momentumGlyph =
-                spike.momentum === 'accelerating'
-                  ? '▲'
-                  : spike.momentum === 'cooling'
-                  ? '↘'
-                  : '';
-              const hawkesTitlePart =
-                typeof spike.hawkesIntensity === 'number'
-                  ? ` · Hawkes λ=${spike.hawkesIntensity.toFixed(1)} (${(spike.momentum || 'active').toUpperCase()})`
-                  : '';
-              const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)${hawkesTitlePart}`;
-              const tooltipTitle =
-                neighbors.length > 0
-                  ? `${baseTitle} · Co-moving on wire: ${neighbors.join(', ')}`
-                  : baseTitle;
+            {enrichedSpikes.map(({ spike, termLower, isExtreme, momentumGlyph, tooltipTitle }) => {
+              const isActive = activeLower !== '' && activeLower === termLower;
 
               return (
                 <button

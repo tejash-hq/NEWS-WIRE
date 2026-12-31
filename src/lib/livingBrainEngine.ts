@@ -435,7 +435,8 @@ async function flushBrainStateToIdb(): Promise<void> {
 
 function scheduleBrainSave(): void {
   isDirty = true;
-  if (!hasIndexedDb()) return;
+  // Main window thread is the sole IndexedDB writer to prevent worker/main split-brain overwrites
+  if (typeof window === 'undefined' || !hasIndexedDb()) return;
   if (saveTimer !== null) {
     clearTimeout(saveTimer);
   }
@@ -707,6 +708,30 @@ export function buildPpmiSemanticGraph(
   return graph;
 }
 
+export interface SerializedPpmiGraph {
+  docCount: number;
+  entries: [string, PpmiNeighbor[]][];
+  builtAtMs: number;
+}
+
+export function serializePpmiGraph(graph: PpmiGraph | null): SerializedPpmiGraph | undefined {
+  if (!graph) return undefined;
+  return {
+    docCount: graph.docCount,
+    entries: Array.from(graph.neighbors.entries()),
+    builtAtMs: graph.builtAtMs,
+  };
+}
+
+export function hydratePpmiGraphOnMain(raw?: SerializedPpmiGraph | null): void {
+  if (!raw || !Array.isArray(raw.entries)) return;
+  latestPpmiGraph = {
+    docCount: raw.docCount,
+    neighbors: new Map(raw.entries),
+    builtAtMs: raw.builtAtMs,
+  };
+}
+
 export function getLatestPpmiGraph(): PpmiGraph | null {
   return latestPpmiGraph;
 }
@@ -872,6 +897,93 @@ export function observeClustersForScoopLedger(
 
   if (mutated) {
     prunePublisherScoopStats();
+    scheduleBrainSave();
+  }
+}
+
+export function extractScoopStatsSnapshot(): {
+  publisherScoopStats: Record<string, PublisherScoopStat>;
+  seenClusterIds: string[];
+} {
+  const publisherScoopStats: Record<string, PublisherScoopStat> = {};
+  for (const [pubKey, stat] of Object.entries(brainState.publisherScoopStats)) {
+    publisherScoopStats[pubKey] = {
+      scoops: stat.scoops,
+      followUps: stat.followUps,
+      clusterAppearances: stat.clusterAppearances,
+    };
+  }
+  return {
+    publisherScoopStats,
+    seenClusterIds: [...brainState.seenClusterIds],
+  };
+}
+
+export function mergeWorkerScoopStatsOnMain(snapshot?: {
+  publisherScoopStats: Record<string, PublisherScoopStat>;
+  seenClusterIds: string[];
+}): void {
+  if (!snapshot) return;
+
+  let statsChanged = false;
+  if (snapshot.publisherScoopStats && typeof snapshot.publisherScoopStats === 'object') {
+    for (const [pubKey, incoming] of Object.entries(snapshot.publisherScoopStats)) {
+      if (
+        !incoming ||
+        typeof incoming.scoops !== 'number' ||
+        typeof incoming.followUps !== 'number' ||
+        typeof incoming.clusterAppearances !== 'number'
+      ) {
+        continue;
+      }
+      const existing = brainState.publisherScoopStats[pubKey];
+      if (!existing) {
+        brainState.publisherScoopStats[pubKey] = {
+          scoops: Math.max(0, incoming.scoops),
+          followUps: Math.max(0, incoming.followUps),
+          clusterAppearances: Math.max(0, incoming.clusterAppearances),
+        };
+        statsChanged = true;
+      } else {
+        const nextScoops = Math.max(existing.scoops, incoming.scoops);
+        const nextFollowUps = Math.max(existing.followUps, incoming.followUps);
+        const nextAppearances = Math.max(existing.clusterAppearances, incoming.clusterAppearances);
+        if (
+          nextScoops !== existing.scoops ||
+          nextFollowUps !== existing.followUps ||
+          nextAppearances !== existing.clusterAppearances
+        ) {
+          existing.scoops = nextScoops;
+          existing.followUps = nextFollowUps;
+          existing.clusterAppearances = nextAppearances;
+          statsChanged = true;
+        }
+      }
+    }
+    if (statsChanged) {
+      prunePublisherScoopStats();
+    }
+  }
+
+  let addedNewCluster = false;
+  if (Array.isArray(snapshot.seenClusterIds) && snapshot.seenClusterIds.length > 0) {
+    for (let i = 0; i < snapshot.seenClusterIds.length; i++) {
+      const id = snapshot.seenClusterIds[i];
+      if (typeof id !== 'string' || !id || seenClusterIdSet.has(id)) continue;
+      seenClusterIdSet.add(id);
+      brainState.seenClusterIds.push(id);
+      addedNewCluster = true;
+    }
+    if (brainState.seenClusterIds.length > MAX_SEEN_CLUSTER_IDS) {
+      const excess = brainState.seenClusterIds.length - MAX_SEEN_CLUSTER_IDS;
+      const removed = brainState.seenClusterIds.splice(0, excess);
+      for (let i = 0; i < removed.length; i++) {
+        seenClusterIdSet.delete(removed[i]);
+      }
+    }
+  }
+
+  if (addedNewCluster) {
     scheduleBrainSave();
   }
 }

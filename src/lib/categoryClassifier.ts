@@ -427,10 +427,7 @@ export function classifyStoryCategory(
     if (feedId && HARD_LOCKED_FEED_IDS.has(feedId)) {
       const lockedCat = HARD_LOCKED_FEED_IDS.get(feedId)!;
       trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), lockedCat);
-      const subCategory =
-        feedId === 'gnews-culture' || input.subCategory === 'culture'
-          ? 'culture'
-          : input.subCategory;
+      const subCategory = input.subCategory === 'culture' ? 'culture' : input.subCategory;
       return { category: lockedCat, subCategory };
     }
 

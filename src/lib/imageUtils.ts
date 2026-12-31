@@ -13,9 +13,14 @@ export function escapeXml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const MAX_LOGO_CACHE_SIZE = 250;
+const LOGO_DATA_URL_CACHE = new Map<string, string>();
+
 export function getNewsOutletLogoUrl(sourceName: string = 'LiveWire'): string {
-  const src = (sourceName || 'LiveWire').trim();
+  const src = (sourceName || 'LiveWire').trim() || 'LiveWire';
   const lower = src.toLowerCase();
+  const cached = LOGO_DATA_URL_CACHE.get(lower);
+  if (cached) return cached;
   const safeSrcUpper = escapeXml(src.toUpperCase().slice(0, 36));
 
   let brandColor = '#0F172A';
@@ -291,11 +296,20 @@ export function getNewsOutletLogoUrl(sourceName: string = 'LiveWire'): string {
     </g>
   </svg>`;
 
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgContent)}`;
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgContent)}`;
+  if (LOGO_DATA_URL_CACHE.size >= MAX_LOGO_CACHE_SIZE) {
+    const oldestKey = LOGO_DATA_URL_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      LOGO_DATA_URL_CACHE.delete(oldestKey);
+    }
+  }
+  LOGO_DATA_URL_CACHE.set(lower, dataUrl);
+  return dataUrl;
 }
 
 /**
- * Returns the logo image URL of the news outlet from where the news item has come from.
+ * Always returns the cached branded SVG logo card of the news outlet for
+ * zero-latency, offline-instant rendering on desktop and mobile PWA.
  */
 export function getContextualImageUrl(item: Partial<NewsItem>): string {
   const source = item.source || item.author || 'LiveWire';

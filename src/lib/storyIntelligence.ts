@@ -425,6 +425,61 @@ export function getPublisherMeta(source: string): PublisherMeta {
     };
   }
 
+  if (s.includes('nse filings') || s.includes('nseindia')) {
+    return {
+      canonicalKey: 'nse-filings',
+      dotColor: '#06B6D4',
+      borderColor: 'rgba(6, 182, 212, 0.42)',
+      bgTint: 'rgba(16, 185, 129, 0.10)',
+      labelColor: '#67E8F9',
+    };
+  }
+  if (s.includes('bse notices') || s.includes('bseindia')) {
+    return {
+      canonicalKey: 'bse-notices',
+      dotColor: '#F59E0B',
+      borderColor: 'rgba(245, 158, 11, 0.42)',
+      bgTint: 'rgba(249, 115, 22, 0.10)',
+      labelColor: '#FCD34D',
+    };
+  }
+  if (s.includes('federal reserve')) {
+    return {
+      canonicalKey: 'federal-reserve',
+      dotColor: '#8B5CF6',
+      borderColor: 'rgba(139, 92, 246, 0.45)',
+      bgTint: 'rgba(244, 63, 94, 0.10)',
+      labelColor: '#C4B5FD',
+    };
+  }
+  if (s.includes('ecb official') || /\becb\b/.test(s)) {
+    return {
+      canonicalKey: 'ecb',
+      dotColor: '#3B82F6',
+      borderColor: 'rgba(59, 130, 246, 0.42)',
+      bgTint: 'rgba(59, 130, 246, 0.10)',
+      labelColor: '#93C5FD',
+    };
+  }
+  if (s.includes('india today')) {
+    return {
+      canonicalKey: 'india-today',
+      dotColor: '#EF4444',
+      borderColor: 'rgba(239, 68, 68, 0.35)',
+      bgTint: 'rgba(239, 68, 68, 0.08)',
+      labelColor: '#FCA5A5',
+    };
+  }
+  if (s.includes('news18')) {
+    return {
+      canonicalKey: 'news18',
+      dotColor: '#E11D48',
+      borderColor: 'rgba(225, 29, 72, 0.35)',
+      bgTint: 'rgba(245, 158, 11, 0.08)',
+      labelColor: '#FDA4AF',
+    };
+  }
+
   return {
     canonicalKey: s.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'wire',
     dotColor: '#64748B',

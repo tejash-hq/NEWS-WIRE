@@ -68,6 +68,12 @@ const HOT_RING_FEED_IDS = new Set<string>([
   'et-markets-top',
   'bloomberg-markets',
   'reuters-business',
+  'rbi-official',
+  'rbi-notifications',
+  'nse-announcements',
+  'bse-notices',
+  'sebi-official',
+  'fed-press',
 ]);
 
 const FAST_TIER_CATEGORIES = new Set<NewsCategory>([
@@ -311,8 +317,9 @@ if (riverItems.length === 0) {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let activePersistPromise: Promise<void> | null = null;
 
-function persistStoreNow(): void {
+async function persistStoreNow(): Promise<void> {
   const realItems = riverItems.filter((item) => !isMockNewsItem(item.id)).slice(0, MAX_RIVER_ITEMS);
   if (realItems.length === 0) return;
 
@@ -322,34 +329,54 @@ function persistStoreNow(): void {
     riverItems: realItems,
   };
 
+  if (!CACHE_FILE.startsWith(CACHE_DIR + path.sep)) return;
+
+  const tmpFile = `${CACHE_FILE}.${process.pid}.${Date.now()}.tmp`;
+  const writeTask = (async () => {
+    try {
+      await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+      await fs.promises.writeFile(tmpFile, JSON.stringify(payload), 'utf8');
+      await fs.promises.rename(tmpFile, CACHE_FILE);
+    } catch {
+      await fs.promises.unlink(tmpFile).catch(() => {});
+    }
+  })();
+
+  activePersistPromise = writeTask;
   try {
-    if (!CACHE_FILE.startsWith(CACHE_DIR + path.sep)) return;
-    fs.promises
-      .mkdir(CACHE_DIR, { recursive: true })
-      .then(() => {
-        const tmpFile = `${CACHE_FILE}.tmp`;
-        return fs.promises
-          .writeFile(tmpFile, JSON.stringify(payload), 'utf8')
-          .then(() => fs.promises.rename(tmpFile, CACHE_FILE));
-      })
-      .catch(() => {
-        // Silently ignore read-only / ephemeral disk write errors
-      });
-  } catch {
-    // Silently ignore filesystem errors in serverless environments
+    await writeTask;
+  } finally {
+    if (activePersistPromise === writeTask) {
+      activePersistPromise = null;
+    }
+  }
+}
+
+export async function flushPendingPersistence(): Promise<void> {
+  const pending = activePersistPromise;
+  if (!pending) return;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutGuard = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, 450);
+  });
+  try {
+    await Promise.race([pending, timeoutGuard]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 function schedulePersistStore(): void {
   if (IS_VERCEL) {
     // Serverless invocations may freeze immediately after response; write asynchronously without timer delay
-    persistStoreNow();
+    void persistStoreNow();
     return;
   }
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistStoreNow();
+    void persistStoreNow();
   }, PERSIST_DEBOUNCE_MS);
 }
 
@@ -434,7 +461,14 @@ function broadcastNewDispatches(newItems: NewsItem[]): void {
 const feedMemoryCache = new Map<string, { fetchedAt: number; items: NewsItem[] }>();
 const feedConditionalMeta = new Map<
   string,
-  { etag?: string; lastModified?: string; avgLatencyMs?: number }
+  {
+    etag?: string;
+    lastModified?: string;
+    avgLatencyMs?: number;
+    consecutiveErrors?: number;
+    backoffUntilMs?: number;
+    hotBoostUntilMs?: number;
+  }
 >();
 export const sourceHealthMap = new Map<string, SourceHealthEntry>();
 const BUILTIN_FEED_IDS = new Set<string>(FREE_RSS_FEEDS.map((cfg) => cfg.id));
@@ -652,7 +686,11 @@ function getFeedCacheTtl(
   tier?: 'fast' | 'general',
   feedId?: string
 ): number {
-  if (feedId && HOT_RING_FEED_IDS.has(feedId)) return HOT_RING_TTL_MS;
+  if (feedId) {
+    if (HOT_RING_FEED_IDS.has(feedId)) return HOT_RING_TTL_MS;
+    const hotBoostUntilMs = feedConditionalMeta.get(feedId)?.hotBoostUntilMs;
+    if (hotBoostUntilMs && hotBoostUntilMs > Date.now()) return HOT_RING_TTL_MS;
+  }
   if (tier === 'fast') return FAST_TIER_TTL_MS;
   if (tier === 'general') return GENERAL_TIER_TTL_MS;
   return FAST_TIER_CATEGORIES.has(category) ? FAST_TIER_TTL_MS : GENERAL_TIER_TTL_MS;
@@ -923,8 +961,30 @@ export function parseRssItemsToNews(
     if (!item.title) continue;
     if (NON_ENGLISH_SCRIPT_REGEX.test(String(item.title))) continue;
 
-    const { sourceName, cleanTitle } = extractRssSourceName(item, feedConfig.defaultSource);
-    const titleWordCount = cleanTitle ? cleanTitle.trim().split(/\s+/).filter(Boolean).length : 0;
+    let { sourceName, cleanTitle } = extractRssSourceName(item, feedConfig.defaultSource);
+    let titleWordCount = cleanTitle ? cleanTitle.trim().split(/\s+/).filter(Boolean).length : 0;
+
+    // Enrich statutory/exchange short titles (e.g. ticker/company/circular code only) from description
+    if (
+      titleWordCount > 0 &&
+      titleWordCount < 4 &&
+      (feedConfig.subCategory === 'regulatory' ||
+        feedConfig.id === 'nse-announcements' ||
+        feedConfig.id === 'bse-notices')
+    ) {
+      const descCandidate = cleanText(String(item.contentSnippet || item.summary || item.content || ''));
+      if (descCandidate) {
+        const clauseBreak = descCandidate.search(/[.\n;]/);
+        const rawClause = (clauseBreak > 12 ? descCandidate.slice(0, clauseBreak) : descCandidate).trim();
+        const firstClause =
+          rawClause.length > 130 ? `${rawClause.slice(0, 127).trimEnd()}…` : rawClause;
+        if (firstClause && firstClause.toLowerCase() !== cleanTitle.toLowerCase()) {
+          cleanTitle = `${cleanTitle}: ${firstClause}`;
+          titleWordCount = cleanTitle.trim().split(/\s+/).filter(Boolean).length;
+        }
+      }
+    }
+
     if (
       !cleanTitle ||
       titleWordCount < 4 ||
@@ -1148,9 +1208,49 @@ function recordConditionalAndLatency(
       ? Math.round(prev.avgLatencyMs * 0.6 + latencyMs * 0.4)
       : latencyMs;
   feedConditionalMeta.set(feedId, {
+    ...prev,
     etag: etag ?? prev?.etag,
     lastModified: lastModified ?? prev?.lastModified,
     avgLatencyMs: smoothedLatency,
+  });
+}
+
+function hasBreakingOrRecentItem(items: NewsItem[], nowMs: number): boolean {
+  const recentCutoffMs = nowMs - 15 * 60 * 1000;
+  const maxValidFutureMs = nowMs + 10 * 60 * 1000;
+  for (const item of items) {
+    if (item.urgency === 'flash') return true;
+    if (undatedNewsItems.has(item)) continue;
+    const pubMs = new Date(item.publishedAt).getTime();
+    if (!Number.isNaN(pubMs) && pubMs >= recentCutoffMs && pubMs <= maxValidFutureMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function recordFeedSuccessMeta(feedId: string, items: NewsItem[], nowMs: number): void {
+  const prev = feedConditionalMeta.get(feedId);
+  const shouldBoost = hasBreakingOrRecentItem(items, nowMs);
+  feedConditionalMeta.set(feedId, {
+    ...prev,
+    consecutiveErrors: 0,
+    backoffUntilMs: 0,
+    hotBoostUntilMs: shouldBoost ? nowMs + 10 * 60 * 1000 : prev?.hotBoostUntilMs,
+  });
+}
+
+function recordFeedErrorMeta(feedId: string, forceRefresh: boolean, nowMs: number): void {
+  const prev = feedConditionalMeta.get(feedId);
+  const consecutiveErrors = (prev?.consecutiveErrors || 0) + 1;
+  const backoffUntilMs =
+    consecutiveErrors >= 2 && !forceRefresh
+      ? nowMs + Math.min(180_000, 20_000 * Math.pow(2, consecutiveErrors - 2))
+      : prev?.backoffUntilMs;
+  feedConditionalMeta.set(feedId, {
+    ...prev,
+    consecutiveErrors,
+    backoffUntilMs,
   });
 }
 
@@ -1244,6 +1344,10 @@ function mergeRecoveredItems(primary: NewsItem[], recovered: NewsItem[]): NewsIt
 const DEDICATED_SINGLE_BEAT_DOMAINS = new Set([
   'sebi.gov.in',
   'rbi.org.in',
+  'nseindia.com',
+  'bseindia.com',
+  'federalreserve.gov',
+  'ecb.europa.eu',
   'espncricinfo.com',
   'variety.com',
   'hollywoodreporter.com',
@@ -1277,7 +1381,11 @@ export function buildFailoverRecoveryQuery(
 ): string {
   const cleanDomain = (feedConfig.domain || '').replace(/^www\./i, '');
   if (feedConfig.failoverQuery && feedConfig.failoverQuery.trim()) {
-    return `site:${cleanDomain} ${feedConfig.failoverQuery.trim()} when:${recoveryWindow}`;
+    const trimmedQuery = feedConfig.failoverQuery.trim();
+    if (/^site:/i.test(trimmedQuery)) {
+      return `${trimmedQuery} when:${recoveryWindow}`;
+    }
+    return `site:${cleanDomain} ${trimmedQuery} when:${recoveryWindow}`;
   }
   if (!DEDICATED_SINGLE_BEAT_DOMAINS.has(cleanDomain)) {
     const scope = CATEGORY_FAILOVER_SCOPES[feedConfig.category];
@@ -1332,6 +1440,14 @@ async function fetchSingleFeedConfig(
   const rawTimeout = feedConfig.timeoutMs || FEED_TIMEOUT_MS;
   const effectiveTimeout = options?.timeoutCapMs ? Math.min(rawTimeout, options.timeoutCapMs) : rawTimeout;
   const condMeta = feedConditionalMeta.get(feedConfig.id);
+  if (
+    !forceRefresh &&
+    !options?.bypassTtl &&
+    condMeta?.backoffUntilMs &&
+    nowMs < condMeta.backoffUntilMs
+  ) {
+    return cached ? cached.items.filter((item) => isEnglishOnlyItem(item)) : [];
+  }
   const canSelfHealDomain =
     !feedConfig.isGoogleNews &&
     !feedConfig.isCustom &&
@@ -1479,8 +1595,10 @@ async function fetchSingleFeedConfig(
     }
 
     const latencyMs = Date.now() - startTime;
-    feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: finalItems });
+    const completedAtMs = Date.now();
+    feedMemoryCache.set(feedConfig.id, { fetchedAt: completedAtMs, items: finalItems });
     recordConditionalAndLatency(feedConfig.id, latencyMs, result.etag, result.lastModified);
+    recordFeedSuccessMeta(feedConfig.id, finalItems, completedAtMs);
 
     const status: SourceHealthEntry['status'] = finalTelemetry.isStaleOrEmpty
       ? 'stale'
@@ -1518,9 +1636,11 @@ async function fetchSingleFeedConfig(
         );
         if (recoveredItems.length > 0) {
           const latencyMs = Date.now() - startTime;
+          const completedAtMs = Date.now();
           const telemetry = computeFeedFreshnessTelemetry(recoveredItems, feedConfig, nowMs);
-          feedMemoryCache.set(feedConfig.id, { fetchedAt: Date.now(), items: recoveredItems });
+          feedMemoryCache.set(feedConfig.id, { fetchedAt: completedAtMs, items: recoveredItems });
           recordConditionalAndLatency(feedConfig.id, latencyMs);
+          recordFeedSuccessMeta(feedConfig.id, recoveredItems, completedAtMs);
           sourceHealthMap.set(feedConfig.id, {
             id: feedConfig.id,
             name: feedConfig.defaultSource,
@@ -1550,6 +1670,7 @@ async function fetchSingleFeedConfig(
     const cachedTelemetry = computeFeedFreshnessTelemetry(safeCached, feedConfig, nowMs);
     const latencyMs = Date.now() - startTime;
     recordConditionalAndLatency(feedConfig.id, latencyMs);
+    recordFeedErrorMeta(feedConfig.id, forceRefresh, Date.now());
     sourceHealthMap.set(feedConfig.id, {
       id: feedConfig.id,
       name: feedConfig.defaultSource,
@@ -1675,6 +1796,9 @@ export async function healStaleAndErrorFeeds() {
 
   lastSyncTime = formatISTTimestamp(new Date());
   schedulePersistStore();
+  if (IS_VERCEL) {
+    await flushPendingPersistence();
+  }
 
   return {
     success: true,
@@ -1732,13 +1856,16 @@ export async function runAdaptiveRingSweep(): Promise<number> {
 
     const selectedById = new Map<string, FeedConfig>();
     const addFeed = (cfg: FeedConfig) => {
+      const backoffUntilMs = feedConditionalMeta.get(cfg.id)?.backoffUntilMs ?? 0;
+      if (backoffUntilMs > nowMs) return;
       if (!selectedById.has(cfg.id)) selectedById.set(cfg.id, cfg);
     };
 
     if (shouldSweepHot) {
       for (const cfg of customFeeds) addFeed(cfg);
       for (const cfg of FREE_RSS_FEEDS) {
-        if (HOT_RING_FEED_IDS.has(cfg.id)) addFeed(cfg);
+        const hotBoostUntilMs = feedConditionalMeta.get(cfg.id)?.hotBoostUntilMs ?? 0;
+        if (HOT_RING_FEED_IDS.has(cfg.id) || hotBoostUntilMs > nowMs) addFeed(cfg);
       }
       lastHotSweepMs = nowMs;
     }
@@ -1764,11 +1891,19 @@ export async function runAdaptiveRingSweep(): Promise<number> {
       lastFastSweepMs = nowMs;
     }
 
-    const batch = Array.from(selectedById.values()).sort((a, b) => {
-      const la = feedConditionalMeta.get(a.id)?.avgLatencyMs ?? a.timeoutMs ?? FEED_TIMEOUT_MS;
-      const lb = feedConditionalMeta.get(b.id)?.avgLatencyMs ?? b.timeoutMs ?? FEED_TIMEOUT_MS;
-      return la - lb;
-    });
+    const scoreFeedPriority = (cfg: FeedConfig): number => {
+      const meta = feedConditionalMeta.get(cfg.id);
+      const latency = meta?.avgLatencyMs ?? cfg.timeoutMs ?? FEED_TIMEOUT_MS;
+      const isHotBoosted = (meta?.hotBoostUntilMs ?? 0) > nowMs;
+      const isHotCore = HOT_RING_FEED_IDS.has(cfg.id);
+      const errorPenalty = (meta?.consecutiveErrors ?? 0) * 15000;
+      const hotBonus = isHotBoosted ? -10000 : isHotCore ? -3000 : 0;
+      return latency + errorPenalty + hotBonus;
+    };
+
+    const batch = Array.from(selectedById.values()).sort(
+      (a, b) => scoreFeedPriority(a) - scoreFeedPriority(b)
+    );
 
     if (batch.length === 0) return 0;
 
@@ -1864,6 +1999,10 @@ export async function getRiverPayload(
       ? englishItems.slice(0, INITIAL_SNAPSHOT_CAP)
       : englishItems;
 
+  if (IS_VERCEL) {
+    await flushPendingPersistence();
+  }
+
   return {
     success: true,
     count: filteredItems.length,
@@ -1912,6 +2051,9 @@ export async function handleGoogleNewsSearch(query: string, category?: string) {
   );
 
   const uniqueNew = mergeIncomingItems(parsedItems, true);
+  if (IS_VERCEL) {
+    await flushPendingPersistence();
+  }
 
   return {
     status: 200,
@@ -2122,6 +2264,10 @@ export async function handlePublisherDeepPull(sourceNameRaw: unknown, domainRaw?
     (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
   );
 
+  if (IS_VERCEL) {
+    await flushPendingPersistence();
+  }
+
   return {
     status: 200,
     body: {
@@ -2303,6 +2449,9 @@ export async function syncCustomFeeds(rawFeeds: unknown, forceRefresh = false) {
     (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
   );
   const uniqueNew = mergeIncomingItems(fetchedItems, true);
+  if (IS_VERCEL) {
+    await flushPendingPersistence();
+  }
 
   return {
     status: 200,

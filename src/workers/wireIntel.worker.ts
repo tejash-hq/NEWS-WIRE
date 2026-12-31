@@ -8,6 +8,10 @@ import {
 import {
   initLivingBrainFromIdb,
   buildPpmiSemanticGraph,
+  serializePpmiGraph,
+  extractScoopStatsSnapshot,
+  type SerializedPpmiGraph,
+  type PublisherScoopStat,
 } from '../lib/livingBrainEngine';
 
 // Hydrate persisted Living Brain state inside the worker (zero window/localStorage access)
@@ -40,6 +44,11 @@ export interface WireIntelWorkerResponse {
   rawPatches?: WorkerItemPatch[];
   clusterPatches?: WorkerItemPatch[];
   topicSpikes: TopicSpikeEntry[];
+  ppmiGraph?: SerializedPpmiGraph;
+  scoopSnapshot?: {
+    publisherScoopStats: Record<string, PublisherScoopStat>;
+    seenClusterIds: string[];
+  };
   fallbackToSync?: boolean;
 }
 
@@ -89,7 +98,7 @@ self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
     }
 
     const clusteredRiver = processNewsRiver(items, watchlistKeywords, mutedSources);
-    buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
+    const graph = buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
     const topicSpikes = computeTopicVelocitySpikes(clusteredRiver, nowMs);
 
     const clusterPatches = new Array<WorkerItemPatch>(clusteredRiver.length);
@@ -102,6 +111,8 @@ self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
       rawPatches,
       clusterPatches,
       topicSpikes,
+      ppmiGraph: serializePpmiGraph(graph),
+      scoopSnapshot: extractScoopStatsSnapshot(),
     };
     self.postMessage(response);
   } catch {

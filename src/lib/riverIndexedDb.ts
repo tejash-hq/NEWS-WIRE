@@ -1,7 +1,6 @@
 import { NewsItem } from '../types';
 import { isMockNewsItem } from '../data/mockNewsRiver';
 import { isValidEditorialNewsItem } from './storyIntelligence';
-import { classifyStoryCategory } from './categoryClassifier';
 
 const DB_NAME = 'live_wire_idb_v1';
 const DB_VERSION = 1;
@@ -71,20 +70,20 @@ export async function loadRiverFromIndexedDb(): Promise<NewsItem[]> {
       )
       .slice(0, MAX_IDB_ITEMS)
       .map((it) => {
-        const classified = classifyStoryCategory({
-          title: it.title,
-          summary: it.summary,
-          defaultCat: it.category,
-          source: it.source,
-          subCategory: it.subCategory,
-          location: it.location,
-          isLockedFeed: !it.isGoogleNews,
-        });
-        return {
-          ...it,
-          category: classified.category,
-          subCategory: classified.subCategory ?? it.subCategory,
-        };
+        if (it.category === 'culture') {
+          return {
+            ...it,
+            category: 'entertainment' as const,
+            subCategory: it.subCategory || 'culture',
+          };
+        }
+        if (it.category === 'finance') {
+          return {
+            ...it,
+            category: 'india_markets' as const,
+          };
+        }
+        return it;
       });
   } catch {
     return [];

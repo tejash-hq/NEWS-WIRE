@@ -1,4 +1,4 @@
-const CACHE_NAME = 'live-wire-shell-v4';
+const CACHE_NAME = 'live-wire-shell-v5';
 const FONT_CACHE = 'live-wire-fonts-v1';
 const SHELL_ASSETS = [
   '/',
