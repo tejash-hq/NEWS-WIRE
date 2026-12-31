@@ -1,4 +1,4 @@
-import { NewsItem } from '../types';
+import { NewsCategory, NewsItem, SignalTag, UrgencyLevel } from '../types';
 import { processNewsRiver } from '../lib/storyIntelligence';
 import {
   computeTopicVelocitySpikes,
@@ -13,6 +13,20 @@ import {
 // Hydrate persisted Living Brain state inside the worker (zero window/localStorage access)
 void initLivingBrainFromIdb();
 
+export interface WorkerItemPatch {
+  id: string;
+  category: NewsCategory;
+  subCategory?: string;
+  urgency: UrgencyLevel;
+  signalTags?: SignalTag[];
+  extractedFigures?: string[];
+  matchedWatchlist?: string[];
+  isSurge?: boolean;
+  surgeWindowMinutes?: number;
+  velocityWiresCount?: number;
+  clusteredSourceIds?: string[];
+}
+
 export interface WireIntelWorkerRequest {
   requestId: number;
   items: NewsItem[];
@@ -23,25 +37,83 @@ export interface WireIntelWorkerRequest {
 
 export interface WireIntelWorkerResponse {
   requestId: number;
-  rawRiver: NewsItem[];
-  clusteredRiver: NewsItem[];
+  rawPatches?: WorkerItemPatch[];
+  clusterPatches?: WorkerItemPatch[];
   topicSpikes: TopicSpikeEntry[];
+  fallbackToSync?: boolean;
+}
+
+function toItemPatch(item: NewsItem, includeClusterMeta: boolean): WorkerItemPatch {
+  const patch: WorkerItemPatch = {
+    id: item.id,
+    category: item.category,
+    urgency: item.urgency,
+  };
+  if (item.subCategory) patch.subCategory = item.subCategory;
+  if (item.signalTags && item.signalTags.length > 0) {
+    patch.signalTags = item.signalTags;
+  }
+  if (item.extractedFigures && item.extractedFigures.length > 0) {
+    patch.extractedFigures = item.extractedFigures;
+  }
+  if (item.matchedWatchlist && item.matchedWatchlist.length > 0) {
+    patch.matchedWatchlist = item.matchedWatchlist;
+  }
+  if (includeClusterMeta) {
+    if (item.isSurge) patch.isSurge = true;
+    if (item.surgeWindowMinutes !== undefined) {
+      patch.surgeWindowMinutes = item.surgeWindowMinutes;
+    }
+    if (item.velocityWiresCount && item.velocityWiresCount > 1) {
+      patch.velocityWiresCount = item.velocityWiresCount;
+    }
+    if (item.clusteredSources && item.clusteredSources.length > 0) {
+      patch.clusteredSourceIds = item.clusteredSources.map((src) => src.id);
+    }
+  }
+  return patch;
 }
 
 self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
   const { requestId, items, watchlistKeywords, mutedSources, nowMs } = event.data;
-  const rawRiver = processNewsRiver(items, watchlistKeywords, mutedSources, {
-    skipClustering: true,
-  });
-  const clusteredRiver = processNewsRiver(items, watchlistKeywords, mutedSources);
-  buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
-  const topicSpikes = computeTopicVelocitySpikes(clusteredRiver, nowMs);
 
-  const response: WireIntelWorkerResponse = {
-    requestId,
-    rawRiver,
-    clusteredRiver,
-    topicSpikes,
-  };
-  self.postMessage(response);
+  try {
+    // Convert raw river to compact ID-keyed patches immediately so full objects aren't held
+    // alongside the clustered pass or duplicated across the structured-clone boundary.
+    const rawRiver = processNewsRiver(items, watchlistKeywords, mutedSources, {
+      skipClustering: true,
+    });
+    const rawPatches = new Array<WorkerItemPatch>(rawRiver.length);
+    for (let i = 0; i < rawRiver.length; i++) {
+      rawPatches[i] = toItemPatch(rawRiver[i], false);
+    }
+
+    const clusteredRiver = processNewsRiver(items, watchlistKeywords, mutedSources);
+    buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
+    const topicSpikes = computeTopicVelocitySpikes(clusteredRiver, nowMs);
+
+    const clusterPatches = new Array<WorkerItemPatch>(clusteredRiver.length);
+    for (let i = 0; i < clusteredRiver.length; i++) {
+      clusterPatches[i] = toItemPatch(clusteredRiver[i], true);
+    }
+
+    const response: WireIntelWorkerResponse = {
+      requestId,
+      rawPatches,
+      clusterPatches,
+      topicSpikes,
+    };
+    self.postMessage(response);
+  } catch {
+    try {
+      const fallback: WireIntelWorkerResponse = {
+        requestId,
+        topicSpikes: [],
+        fallbackToSync: true,
+      };
+      self.postMessage(fallback);
+    } catch {
+      // Main thread handles worker failure via sync fallback
+    }
+  }
 };

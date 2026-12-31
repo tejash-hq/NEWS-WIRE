@@ -176,10 +176,8 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
         {/* Top Meta Line */}
         <div className="relative z-[1] flex flex-wrap items-center gap-1.5 text-[10px]">
           <span
-            className={`font-body font-semibold tabular-nums transition-colors duration-500 whitespace-nowrap ${
-              isFreshArrival
-                ? 'text-[var(--accent-primary)]'
-                : 'text-[var(--text-primary)]'
+            className={`font-body font-semibold tabular-nums whitespace-nowrap text-[var(--text-primary)] ${
+              isFreshArrival ? 'wire-fresh-time-primary' : ''
             }`}
           >
             {istTime}

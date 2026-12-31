@@ -808,12 +808,22 @@ export function areClusterCategoriesCompatible(
   return false;
 }
 
+const MAX_TRIGRAM_CACHE = 4000;
+const trigramSetCache = new Map<string, Set<string>>();
+
 function charTrigramSet(s: string): Set<string> {
+  const cached = trigramSetCache.get(s);
+  if (cached) return cached;
   const padded = `^${s}$`;
   const tris = new Set<string>();
   for (let i = 0; i <= padded.length - 3; i++) {
     tris.add(padded.slice(i, i + 3));
   }
+  if (trigramSetCache.size >= MAX_TRIGRAM_CACHE) {
+    const oldest = trigramSetCache.keys().next().value;
+    if (oldest !== undefined) trigramSetCache.delete(oldest);
+  }
+  trigramSetCache.set(s, tris);
   return tris;
 }
 

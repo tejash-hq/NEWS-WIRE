@@ -82,10 +82,8 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             {/* Meta Rail (Plus Jakarta Sans + Uppercase Montserrat Badges) */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span
-                className={`font-body font-semibold tabular-nums transition-colors duration-500 text-[11px] sm:text-xs whitespace-nowrap ${
-                  isFreshArrival
-                    ? 'text-[var(--accent-primary)]'
-                    : 'text-[var(--text-primary)]'
+                className={`font-body font-semibold tabular-nums text-[11px] sm:text-xs whitespace-nowrap text-[var(--text-primary)] ${
+                  isFreshArrival ? 'wire-fresh-time-primary' : ''
                 }`}
               >
                 {istTime}

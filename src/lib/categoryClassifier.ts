@@ -251,27 +251,25 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): string[] {
   return features;
 }
 
-function pruneLowestMassNbToken(): void {
-  let lowestKey: string | null = null;
-  let lowestMass = Infinity;
-  let lowestVec: Float64Array | null = null;
+const NB_PRUNE_BATCH = 300;
 
+function pruneLowestMassNbTokens(): void {
+  const candidates: Array<{ key: string; mass: number; vec: Float64Array }> = [];
   for (const [key, vec] of nbTokenCounts.entries()) {
     let mass = 0;
     for (let c = 0; c < DESK_COUNT; c++) {
       mass += vec[c];
     }
-    if (mass < lowestMass) {
-      lowestMass = mass;
-      lowestKey = key;
-      lowestVec = vec;
-    }
+    candidates.push({ key, mass, vec });
   }
+  const removeCount = Math.min(candidates.length, Math.max(1, candidates.length - (MAX_NB_VOCAB - NB_PRUNE_BATCH)));
+  candidates.sort((a, b) => a.mass - b.mass);
 
-  if (lowestKey !== null && lowestVec !== null) {
-    nbTokenCounts.delete(lowestKey);
+  for (let i = 0; i < removeCount; i++) {
+    const entry = candidates[i];
+    nbTokenCounts.delete(entry.key);
     for (let c = 0; c < DESK_COUNT; c++) {
-      nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] - lowestVec[c]);
+      nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] - entry.vec[c]);
     }
   }
 }
@@ -311,7 +309,7 @@ function trainOnlineNbExample(
     let counts = nbTokenCounts.get(f);
     if (!counts) {
       if (nbTokenCounts.size >= MAX_NB_VOCAB) {
-        pruneLowestMassNbToken();
+        pruneLowestMassNbTokens();
       }
       counts = new Float64Array(DESK_COUNT);
       nbTokenCounts.set(f, counts);

@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence } from 'motion/react';
 import {
   NewsItem,
+  ClusteredSource,
   ViewDensity,
   RiverFilterState,
   SourceHealthEntry,
@@ -50,6 +51,7 @@ import { initLivingBrainFromIdb } from './lib/livingBrainEngine';
 import type {
   WireIntelWorkerRequest,
   WireIntelWorkerResponse,
+  WorkerItemPatch,
 } from './workers/wireIntel.worker';
 import {
   loadThemePrefs,
@@ -737,7 +739,7 @@ export default function App() {
         }
         return changed ? next : prev;
       });
-    }, 10000);
+    }, 10800);
     freshArrivalTimersRef.current.add(timer);
   }, []);
 
@@ -1858,6 +1860,19 @@ export default function App() {
   // 1. Chronological Intelligence Pipelines (Off-main-thread Web Worker with sync fallback)
   const intelWorkerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef<number>(0);
+  const workerInFlightRef = useRef<boolean>(false);
+  const workerPendingJobRef = useRef<{
+    items: NewsItem[];
+    watchlistKeywords: string[];
+    mutedSources: string[];
+  } | null>(null);
+  const workerItemsSnapshotRef = useRef<{ requestId: number; items: NewsItem[] }>({
+    requestId: 0,
+    items: [],
+  });
+  const dispatchWorkerJobRef = useRef<
+    ((items: NewsItem[], watchlistKeywords: string[], mutedSources: string[]) => void) | null
+  >(null);
   const [isWorkerReady, setIsWorkerReady] = useState<boolean>(false);
   const [workerResult, setWorkerResult] = useState<{
     rawRiver: NewsItem[];
@@ -1873,21 +1888,146 @@ export default function App() {
         type: 'module',
       });
       intelWorkerRef.current = worker;
+      workerInFlightRef.current = false;
+      workerPendingJobRef.current = null;
       setIsWorkerReady(true);
 
-      worker.onmessage = (event: MessageEvent<WireIntelWorkerResponse>) => {
-        const data = event.data;
-        if (!data || data.requestId !== workerReqIdRef.current) return;
-        React.startTransition(() => {
-          setWorkerResult({
-            rawRiver: data.rawRiver,
-            clusteredRiver: data.clusteredRiver,
-            topicSpikes: data.topicSpikes,
+      const dispatchJob = (
+        jobItems: NewsItem[],
+        jobWatchlist: string[],
+        jobMuted: string[]
+      ) => {
+        if (!worker) return;
+        const requestId = ++workerReqIdRef.current;
+        workerInFlightRef.current = true;
+        workerItemsSnapshotRef.current = { requestId, items: jobItems };
+
+        // Strip heavy fields unused by the worker (fullContent, keyTakeaways, imageUrl, _searchText)
+        // to keep structured-clone memory footprint tiny even at 8,000+ cached dispatches.
+        const slimItems: NewsItem[] = [];
+        for (let i = 0; i < jobItems.length; i++) {
+          const it = jobItems[i];
+          if (!isValidEditorialNewsItem(it)) continue;
+          slimItems.push({
+            ...it,
+            fullContent: '',
+            keyTakeaways: [],
+            imageUrl: undefined,
+            clusteredSources: undefined,
+            _searchText: undefined,
           });
-        });
+        }
+
+        const payload: WireIntelWorkerRequest = {
+          requestId,
+          items: slimItems,
+          watchlistKeywords: jobWatchlist,
+          mutedSources: jobMuted,
+          nowMs: Date.now(),
+        };
+        try {
+          worker.postMessage(payload);
+        } catch {
+          workerInFlightRef.current = false;
+          workerPendingJobRef.current = null;
+          setIsWorkerReady(false);
+        }
+      };
+
+      dispatchWorkerJobRef.current = dispatchJob;
+
+      const hydratePatches = (
+        patches: WorkerItemPatch[],
+        byId: Map<string, NewsItem>,
+        includeClusterMeta: boolean
+      ): NewsItem[] => {
+        const out: NewsItem[] = [];
+        for (let i = 0; i < patches.length; i++) {
+          const patch = patches[i];
+          const base = byId.get(patch.id);
+          if (!base) continue;
+
+          const clusteredSources: ClusteredSource[] = [];
+          if (includeClusterMeta && patch.clusteredSourceIds && patch.clusteredSourceIds.length > 0) {
+            for (let j = 0; j < patch.clusteredSourceIds.length; j++) {
+              const child = byId.get(patch.clusteredSourceIds[j]);
+              if (!child) continue;
+              clusteredSources.push({
+                id: child.id,
+                source: child.source,
+                title: child.title,
+                url: child.url,
+                timestamp: child.timestamp,
+                publishedAt: child.publishedAt,
+                isGoogleNews: child.isGoogleNews,
+              });
+            }
+          }
+
+          const baseSearch = `${base.title} ${base.summary} ${base.source} ${(base.tags || []).join(' ')}`;
+          let searchText = baseSearch;
+          if (clusteredSources.length > 0) {
+            const extraParts = new Array<string>(clusteredSources.length * 2);
+            for (let j = 0; j < clusteredSources.length; j++) {
+              extraParts[j * 2] = clusteredSources[j].source || '';
+              extraParts[j * 2 + 1] = clusteredSources[j].title || '';
+            }
+            searchText = `${baseSearch} ${extraParts.join(' ')}`;
+          }
+
+          out.push({
+            ...base,
+            category: patch.category,
+            subCategory: patch.subCategory ?? base.subCategory,
+            urgency: patch.urgency,
+            clusteredSources,
+            isSurge: includeClusterMeta ? Boolean(patch.isSurge) : false,
+            surgeWindowMinutes: includeClusterMeta ? patch.surgeWindowMinutes : undefined,
+            velocityWiresCount: includeClusterMeta ? (patch.velocityWiresCount ?? 1) : 1,
+            signalTags: patch.signalTags ?? [],
+            extractedFigures: patch.extractedFigures ?? [],
+            matchedWatchlist: patch.matchedWatchlist ?? [],
+            _searchText: searchText.toLowerCase(),
+          });
+        }
+        return out;
+      };
+
+      worker.onmessage = (event: MessageEvent<WireIntelWorkerResponse>) => {
+        workerInFlightRef.current = false;
+        const data = event.data;
+        if (data && data.requestId === workerReqIdRef.current) {
+          if (data.fallbackToSync || !data.rawPatches || !data.clusterPatches) {
+            workerPendingJobRef.current = null;
+            setIsWorkerReady(false);
+            return;
+          }
+          const snapshot = workerItemsSnapshotRef.current.items;
+          const byId = new Map<string, NewsItem>();
+          for (let i = 0; i < snapshot.length; i++) {
+            byId.set(snapshot[i].id, snapshot[i]);
+          }
+          const rawRiver = hydratePatches(data.rawPatches, byId, false);
+          const clusteredRiver = hydratePatches(data.clusterPatches, byId, true);
+          React.startTransition(() => {
+            setWorkerResult({
+              rawRiver,
+              clusteredRiver,
+              topicSpikes: data.topicSpikes,
+            });
+          });
+        }
+
+        const pending = workerPendingJobRef.current;
+        if (pending) {
+          workerPendingJobRef.current = null;
+          dispatchJob(pending.items, pending.watchlistKeywords, pending.mutedSources);
+        }
       };
 
       worker.onerror = () => {
+        workerInFlightRef.current = false;
+        workerPendingJobRef.current = null;
         setIsWorkerReady(false);
       };
     } catch {
@@ -1895,6 +2035,9 @@ export default function App() {
     }
 
     return () => {
+      dispatchWorkerJobRef.current = null;
+      workerInFlightRef.current = false;
+      workerPendingJobRef.current = null;
       if (worker) {
         worker.terminate();
       }
@@ -1903,17 +2046,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const worker = intelWorkerRef.current;
-    if (!isWorkerReady || !worker) return;
-    const requestId = ++workerReqIdRef.current;
-    const payload: WireIntelWorkerRequest = {
-      requestId,
-      items,
-      watchlistKeywords,
-      mutedSources,
-      nowMs: Date.now(),
-    };
-    worker.postMessage(payload);
+    const dispatchJob = dispatchWorkerJobRef.current;
+    if (!isWorkerReady || !dispatchJob) return;
+    if (workerInFlightRef.current) {
+      workerPendingJobRef.current = { items, watchlistKeywords, mutedSources };
+      return;
+    }
+    dispatchJob(items, watchlistKeywords, mutedSources);
   }, [isWorkerReady, items, watchlistKeywords, mutedSources, wakeTick]);
 
   const useSyncFallback = !isWorkerReady || workerResult === null;

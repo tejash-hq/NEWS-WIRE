@@ -81,10 +81,8 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
         <div className="relative z-[1] flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
           <span
             title={fullIstTime}
-            className={`font-body font-semibold tabular-nums transition-colors duration-500 text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap ${
-              isFreshArrival
-                ? 'text-[var(--accent-primary)]'
-                : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+            className={`font-body font-semibold tabular-nums text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap text-[var(--text-muted)] group-hover:text-[var(--text-primary)] ${
+              isFreshArrival ? 'wire-fresh-time-muted' : ''
             }`}
           >
             {compactTime}
