@@ -170,13 +170,18 @@ const TerminalWallCard: React.FC<TerminalWallCardProps> = React.memo(
         className={`wire-card-opt group px-3 py-2.5 transition-colors duration-150 cursor-pointer space-y-1.5 ${
           isSelected
             ? 'bg-[var(--bg-hover)]'
-            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
+            : 'wire-row-surface'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Top Meta Line */}
         <div className="relative z-[1] flex flex-wrap items-center gap-1.5 text-[10px]">
-          <span className="inline-flex items-center gap-1.5 font-body font-semibold tabular-nums text-[var(--text-primary)] whitespace-nowrap">
-            {isFreshArrival && <span className="wire-fresh-pip" aria-label="New dispatch" />}
+          <span
+            className={`font-body font-semibold tabular-nums transition-colors duration-500 whitespace-nowrap ${
+              isFreshArrival
+                ? 'text-[var(--accent-primary)]'
+                : 'text-[var(--text-primary)]'
+            }`}
+          >
             {istTime}
           </span>
 

@@ -2849,10 +2849,14 @@ export default function App() {
             selectedStoryId={selectedStoryId}
             isSplitOpen={isSplitOpen}
             onOpenStory={(story, idx) => {
-              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+              const isDesktop =
+                typeof window !== 'undefined' && window.innerWidth >= 768;
+              if (!isDesktop) {
                 triggerHaptic('light');
+                setFocusedIndex(-1);
+              } else if (typeof idx === 'number') {
+                setFocusedIndex(idx);
               }
-              if (typeof idx === 'number') setFocusedIndex(idx);
               setSelectedStoryId(story.id);
             }}
             onToggleBookmark={handleToggleBookmark}
@@ -2923,6 +2927,17 @@ export default function App() {
         item={selectedStory}
         onClose={() => {
           setSelectedStoryId(null);
+          if (
+            typeof window !== 'undefined' &&
+            (window.innerWidth < 768 ||
+              window.matchMedia?.('(pointer: coarse)').matches)
+          ) {
+            setFocusedIndex(-1);
+            const active = document.activeElement as HTMLElement | null;
+            if (active && active.closest('main')) {
+              active.blur();
+            }
+          }
         }}
         onToggleBookmark={(id) => handleToggleBookmark(id)}
         allRiverItems={processedRiver}

@@ -73,7 +73,7 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
             ? 'bg-[var(--bg-hover)] border-[var(--accent-primary-border)]'
             : isFocused
             ? 'bg-[var(--bg-hover)] border-[var(--border-strong)]'
-            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+            : 'wire-row-surface border-[var(--border-subtle)]'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         <div className="relative z-[1] flex flex-col md:flex-row md:items-start justify-between gap-3">
@@ -81,8 +81,13 @@ export const NewsCardCompact: React.FC<NewsCardCompactProps> = React.memo(
           <div className="flex-1 space-y-1.5 min-w-0">
             {/* Meta Rail (Plus Jakarta Sans + Uppercase Montserrat Badges) */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-body font-semibold tabular-nums text-[var(--text-primary)] text-[11px] sm:text-xs whitespace-nowrap">
-                {isFreshArrival && <span className="wire-fresh-pip" aria-label="New dispatch" />}
+              <span
+                className={`font-body font-semibold tabular-nums transition-colors duration-500 text-[11px] sm:text-xs whitespace-nowrap ${
+                  isFreshArrival
+                    ? 'text-[var(--accent-primary)]'
+                    : 'text-[var(--text-primary)]'
+                }`}
+              >
                 {istTime}
               </span>
 

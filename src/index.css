@@ -439,6 +439,15 @@ html.theme-smooth-fallback nav {
   contain: layout style paint;
 }
 
+.wire-row-surface {
+  background-color: var(--bg-surface);
+}
+@media (hover: hover) and (pointer: fine) {
+  .wire-row-surface:hover {
+    background-color: var(--bg-hover);
+  }
+}
+
 /* 120 FPS GPU-Composited Broadcast Micro-Animations (transform & opacity ONLY) */
 @keyframes wireSyncLaserSweep {
   0% {
@@ -483,7 +492,7 @@ html.theme-smooth-fallback nav {
 
 @keyframes wireFreshRowEnter {
   0% {
-    opacity: 0.8;
+    opacity: 0.82;
     transform: translate3d(0, -3px, 0);
   }
   100% {
@@ -496,11 +505,11 @@ html.theme-smooth-fallback nav {
   0% {
     opacity: 0;
   }
-  8% {
+  6% {
     opacity: 1;
   }
-  42% {
-    opacity: 0.55;
+  48% {
+    opacity: 0.72;
   }
   100% {
     opacity: 0;
@@ -510,40 +519,12 @@ html.theme-smooth-fallback nav {
 @keyframes wireFreshSpineHold {
   0% {
     opacity: 0;
-    transform: scaleY(0.45);
   }
   5% {
-    opacity: 0.95;
-    transform: scaleY(1);
-  }
-  70% {
-    opacity: 0.52;
-    transform: scaleY(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scaleY(1);
-  }
-}
-
-@keyframes wireFreshPipPulse {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.92;
-  }
-  50% {
-    transform: scale(1.22);
-    opacity: 0.55;
-  }
-}
-
-@keyframes wireFreshPipDissolve {
-  0% {
     opacity: 1;
   }
-  82% {
-    opacity: 0.85;
+  72% {
+    opacity: 0.65;
   }
   100% {
     opacity: 0;
@@ -552,52 +533,36 @@ html.theme-smooth-fallback nav {
 
 .wire-fresh-arrival {
   position: relative;
-  will-change: transform, opacity;
-  animation: wireFreshRowEnter 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: wireFreshRowEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Phase 1 (0 -> 4.8s): Prominent theme-calibrated surface highlight */
 .wire-fresh-arrival::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent-primary-soft) 0%, transparent 72%);
+  background-color: var(--accent-primary-soft);
+  box-shadow: inset 0 1px 0 var(--accent-primary-border),
+    inset 0 -1px 0 var(--accent-primary-border);
   pointer-events: none;
   z-index: 0;
   will-change: opacity;
-  animation: wireFreshSurfaceWash 3400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: wireFreshSurfaceWash 4800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-[data-mode="light"] .wire-fresh-arrival::before {
-  background: linear-gradient(90deg, var(--accent-primary-soft) 0%, transparent 64%);
-}
-
+/* Phase 2 (0 -> 10s): Crisp 3px accent left spine */
 .wire-fresh-arrival::after {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  width: 2.5px;
-  border-radius: 3px;
+  width: 3px;
+  border-radius: 2px;
   background-color: var(--accent-primary);
   pointer-events: none;
   z-index: 2;
-  transform-origin: center top;
-  will-change: opacity, transform;
+  will-change: opacity;
   animation: wireFreshSpineHold 9800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.wire-fresh-pip {
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  border-radius: 9999px;
-  background-color: var(--accent-primary);
-  flex-shrink: 0;
-  vertical-align: middle;
-  pointer-events: none;
-  will-change: opacity, transform;
-  animation: wireFreshPipPulse 1600ms ease-in-out 4,
-    wireFreshPipDissolve 9800ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* 120 FPS Collapsible #topic-spike-bar & Static Crisp Active Glow Ring */
@@ -645,8 +610,7 @@ html.theme-transitioning #topic-spike-bar .spike-pill,
 html.theme-transitioning .mobile-sticky-shell,
 html.theme-transitioning .wire-fresh-arrival,
 html.theme-transitioning .wire-fresh-arrival::before,
-html.theme-transitioning .wire-fresh-arrival::after,
-html.theme-transitioning .wire-fresh-pip {
+html.theme-transitioning .wire-fresh-arrival::after {
   transition: none !important;
   animation-play-state: paused !important;
 }
@@ -752,7 +716,6 @@ html.theme-transitioning .wire-fresh-pip {
   .wire-fresh-arrival,
   .wire-fresh-arrival::before,
   .wire-fresh-arrival::after,
-  .wire-fresh-pip,
   .wire-popover-enter,
   .wire-sheet-enter,
   .wire-backdrop-enter,
@@ -894,6 +857,11 @@ html.theme-transitioning .wire-fresh-pip {
 }
 .wire-reader-drawer[data-dragging="true"] {
   transition: none !important;
+}
+@media (min-width: 1px) {
+  .wire-reader-drawer[data-open="true"]:not([data-dragging="true"]) {
+    will-change: auto;
+  }
 }
 
 /* Desktop 60/40 Split Smooth Width Glide (<0.8ms/frame with outer content-visibility) */

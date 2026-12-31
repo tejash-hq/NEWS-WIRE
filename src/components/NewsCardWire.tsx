@@ -74,16 +74,19 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             ? 'bg-[var(--bg-hover)]'
             : isFocused
             ? 'bg-[var(--bg-hover)]'
-            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
+            : 'wire-row-surface'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Fixed Terminal Columns on sm+: Time (72px) + Category (76px) */}
         <div className="relative z-[1] flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
           <span
             title={fullIstTime}
-            className="inline-flex items-center font-body font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)] text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap"
+            className={`font-body font-semibold tabular-nums transition-colors duration-500 text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap ${
+              isFreshArrival
+                ? 'text-[var(--accent-primary)]'
+                : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+            }`}
           >
-            {isFreshArrival && <span className="wire-fresh-pip mr-1" aria-label="New dispatch" />}
             {compactTime}
           </span>
 

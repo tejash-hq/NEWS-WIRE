@@ -116,6 +116,9 @@ const POLITICS_STRONG_REGEX =
 const WORLD_STRONG_REGEX =
   /\b(ukraine|russia|kremlin|gaza|israel|idf|hamas|hezbollah|iran|tehran|pentagon|white house|state department|european union|nato|un security council|unsc|united nations|beijing|taiwan|tokyo|london|berlin|paris|moscow|kyiv|ceasefire|airstrike|airstrikes|embassy|foreigners|donald trump|joe biden|zelensky|vladimir putin|xi jinping|netanyahu|geopolitical)\b/i;
 
+const FOREIGN_NEIGHBOR_DOMESTIC_REGEX =
+  /\b(nepal|kathmandu|pokhara|sri lanka|colombo|kandy|bangladesh|dhaka|chittagong|maldives|male|bhutan|thimphu|islamabad|lahore|karachi|kabul|afghanistan|myanmar|yangon)\b/i;
+
 const TECH_STRONG_REGEX =
   /\b(artificial intelligence|generative ai|llm|llms|openai|anthropic|chatgpt|gemini ai|claude ai|nvidia|semiconductors?|tsmc|qualcomm|intel|amd|foundry|apple|iphone|ios|android|microsoft|google|meta ai|cybersecurity|cyberattack|ransomware|zero-day|data breach|open source|saas|startup funding|unicorn|fintech|quantum computing|data center|gpu|microchip)\b/i;
 
@@ -255,6 +258,15 @@ export function classifyStoryCategory(
 
   // World Geopolitics Strong
   applyWeightedRegex('world', WORLD_STRONG_REGEX, 6.0, 3.0);
+
+  // Foreign South-Asian Neighbor Domestic News (override Indian portal/gnews-india baseline unless India is in headline)
+  applyWeightedRegex('world', FOREIGN_NEIGHBOR_DOMESTIC_REGEX, 6.0, 3.0);
+  if (
+    FOREIGN_NEIGHBOR_DOMESTIC_REGEX.test(cleanTitle) &&
+    !(INDIA_CUE_REGEX.test(cleanTitle) || RUPEE_SYMBOL_REGEX.test(cleanTitle))
+  ) {
+    scores.india -= 4.0;
+  }
 
   // Tech & AI Strong
   const hasTechTitle =

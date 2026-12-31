@@ -84,7 +84,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
             ? 'bg-[var(--bg-hover)] border-[var(--accent-primary-border)]'
             : isFocused
             ? 'bg-[var(--bg-hover)] border-[var(--border-strong)]'
-            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border-subtle)]'
+            : 'wire-row-surface border-[var(--border-subtle)]'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
         {/* Top Media Banner */}
@@ -104,8 +104,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
 
             {/* Top Left Timestamp, FLASH & SURGE */}
             <div className="absolute top-2.5 left-2.5 right-20 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center font-body font-semibold tabular-nums text-[11px] text-white bg-black/75 px-2 py-0.5 rounded border border-white/15">
-                {isFreshArrival && <span className="wire-fresh-pip mr-1.5" aria-label="New dispatch" />}
+              <span className="font-body font-semibold tabular-nums text-[11px] text-white bg-black/75 px-2 py-0.5 rounded border border-white/15">
                 {istTime}
               </span>
               {isFlash && (
@@ -193,10 +192,7 @@ export const NewsCardRich: React.FC<NewsCardRichProps> = React.memo(
                 )}
               </button>
 
-              <span className="inline-flex items-center gap-1.5 font-display font-extrabold text-[var(--text-muted)] uppercase text-[10px] tracking-wider">
-                {!imageUrl && isFreshArrival && (
-                  <span className="wire-fresh-pip" aria-label="New dispatch" />
-                )}
+              <span className="font-display font-extrabold text-[var(--text-muted)] uppercase text-[10px] tracking-wider">
                 [{formatCategoryBadge(item.category)}]
               </span>
             </div>

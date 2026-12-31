@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { NewsItem, ExtractedArticlePayload } from '../types';
 import { formatISTTime } from '../lib/timeUtils';
 import { sanitizeNewsText, cleanFullContent } from '../lib/stringUtils';
@@ -130,12 +130,19 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const [dragOffsetX, setDragOffsetX] = useState<number>(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState<boolean>(false);
   const [isDrawerSettled, setIsDrawerSettled] = useState<boolean>(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const gestureStartRef = useRef<{ x: number; y: number; axis: 'none' | 'x' | 'y'; allowY: boolean }>({
     x: 0,
     y: 0,
     axis: 'none',
     allowY: false,
   });
+
+  useLayoutEffect(() => {
+    if (bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+  }, [item?.id, isOpen, activeTab]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -171,7 +178,6 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
       gestureStartRef.current = { x: t.clientX, y: t.clientY, axis: 'none', allowY };
-      setIsDraggingSheet(true);
     },
     []
   );
@@ -185,10 +191,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
     if (g.axis === 'none') {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (g.allowY && dy > Math.abs(dx) && dy > 0) {
+      const scrollTop = bodyScrollRef.current?.scrollTop ?? 0;
+      if (g.allowY && scrollTop <= 0 && dy > Math.abs(dx) && dy > 0) {
         g.axis = 'y';
-      } else if (dx > Math.abs(dy) && dx > 0) {
+        setIsDraggingSheet(true);
+      } else if (dx > Math.abs(dy) * 1.5 && dx > 14 && (g.allowY || Math.abs(dy) < 10)) {
         g.axis = 'x';
+        setIsDraggingSheet(true);
       } else {
         return;
       }
@@ -791,7 +800,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto overscroll-y-contain flex-1">
+        <div
+          ref={bodyScrollRef}
+          className="p-5 overflow-y-auto overscroll-y-contain flex-1 space-y-5"
+          style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+        >
           <div key={item.id} className="wire-story-crossfade space-y-5">
           {activeTab === 'brief' ? (
             <>
