@@ -87,7 +87,17 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
               const isExtreme = spike.zScore >= 3.0;
 
               const neighbors = getTopPpmiNeighborsForTerm(spike.term, 3);
-              const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)`;
+              const momentumGlyph =
+                spike.momentum === 'accelerating'
+                  ? '▲'
+                  : spike.momentum === 'cooling'
+                  ? '↘'
+                  : '';
+              const hawkesTitlePart =
+                typeof spike.hawkesIntensity === 'number'
+                  ? ` · Hawkes λ=${spike.hawkesIntensity.toFixed(1)} (${(spike.momentum || 'active').toUpperCase()})`
+                  : '';
+              const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)${hawkesTitlePart}`;
               const tooltipTitle =
                 neighbors.length > 0
                   ? `${baseTitle} · Co-moving on wire: ${neighbors.join(', ')}`
@@ -115,7 +125,7 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
                       isExtreme ? 'text-[var(--accent-urgent)]' : 'text-[var(--accent-primary)]'
                     }`}
                   >
-                    +{spike.zScore.toFixed(1)}σ
+                    +{spike.zScore.toFixed(1)}σ{momentumGlyph ? ` ${momentumGlyph}` : ''}
                   </span>
                   <span className="font-body font-semibold tabular-nums text-[9px] text-[var(--text-muted)] leading-none">
                     {spike.distinctPublishers}w

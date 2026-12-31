@@ -1,5 +1,5 @@
 import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types.js';
-import { classifyStoryCategory } from './categoryClassifier.js';
+import { classifyStoryCategory, getNaiveBayesTrainedDocCount, trainCategoryClassifierBatch } from './categoryClassifier.js';
 import {
   registerBrainCanonicalKeyFn,
   observeClustersForScoopLedger,
@@ -67,6 +67,52 @@ export function stripTrailingPublisherSuffix(rawTitle: string): string {
  * job listings, regional-language video bulletins, schedule/index stubs, verbless
  * location/section titles, and sub-4-word / <22-char stubs across all feeds.
  */
+/**
+ * Fast O(L) Shannon entropy & lexical information-density check to drop
+ * repetitive low-entropy stubs, keyword-stuffed spam, and bare Title-Case index labels.
+ */
+function hasEditorialInformationDensity(strippedTitle: string): boolean {
+  const lower = strippedTitle.toLowerCase();
+  const len = lower.length;
+  if (len === 0) return false;
+
+  // 1. Character Shannon entropy H = -sum(p * log2(p))
+  const charCounts = new Map<string, number>();
+  for (let i = 0; i < len; i++) {
+    const ch = lower[i];
+    charCounts.set(ch, (charCounts.get(ch) || 0) + 1);
+  }
+  let entropy = 0;
+  for (const count of charCounts.values()) {
+    const p = count / len;
+    entropy -= p * Math.log2(p);
+  }
+  if (entropy < 3.35) return false;
+
+  // 2. Unique-word ratio for >= 6 words (reject repetitive keyword-stuffed SEO spam)
+  const rawWords = strippedTitle.split(/\s+/).filter(Boolean);
+  if (rawWords.length >= 6) {
+    const uniqueWords = new Set<string>();
+    for (let i = 0; i < rawWords.length; i++) {
+      uniqueWords.add(rawWords[i].toLowerCase().replace(/[^a-z0-9]/g, ''));
+    }
+    if (uniqueWords.size / rawWords.length < 0.52) return false;
+  }
+
+  // 3. Pure Title-Case label/index stub check (<= 5 words, all capitalized, no digits/punct/verbs)
+  if (
+    rawWords.length <= 5 &&
+    !/\d/.test(strippedTitle) &&
+    !/[:—–?]/.test(strippedTitle) &&
+    !ACTION_OR_CONNECTOR_CUE_REGEX.test(strippedTitle) &&
+    rawWords.every((w) => /^[A-Z]/.test(w))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export function isValidEditorialNewsItem(
   item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string }
 ): boolean {
@@ -89,6 +135,9 @@ export function isValidEditorialNewsItem(
     !words.some((w) => /^[a-z]{2,}$/.test(w)) &&
     !ACTION_OR_CONNECTOR_CUE_REGEX.test(stripped)
   ) {
+    return false;
+  }
+  if (!hasEditorialInformationDensity(stripped)) {
     return false;
   }
   return true;
@@ -759,6 +808,81 @@ export function areClusterCategoriesCompatible(
   return false;
 }
 
+function charTrigramSet(s: string): Set<string> {
+  const padded = `^${s}$`;
+  const tris = new Set<string>();
+  for (let i = 0; i <= padded.length - 3; i++) {
+    tris.add(padded.slice(i, i + 3));
+  }
+  return tris;
+}
+
+function trigramDiceSimilarity(a: string, b: string): number {
+  const lenDiff = Math.abs(a.length - b.length);
+  if (lenDiff > Math.max(a.length, b.length) * 0.45) return 0;
+  const triA = charTrigramSet(a);
+  const triB = charTrigramSet(b);
+  const total = triA.size + triB.size;
+  if (total === 0) return 0;
+  let inter = 0;
+  for (const g of triA) {
+    if (triB.has(g)) inter++;
+  }
+  return (2 * inter) / total;
+}
+
+function countSharedAnchorsFuzzy(
+  anchorsA: Set<string>,
+  anchorsB: Set<string>
+): number {
+  if (anchorsA.size === 0 || anchorsB.size === 0) return 0;
+  const matchedB = new Set<string>();
+  let sharedCount = 0;
+  const ppmiGraph = getLatestPpmiGraph();
+
+  for (const a of anchorsA) {
+    if (anchorsB.has(a) && !matchedB.has(a)) {
+      matchedB.add(a);
+      sharedCount++;
+      continue;
+    }
+
+    let matchedFuzzy = false;
+    // Character 3-gram Sørensen-Dice match for spelling/suffix variants (length >= 5)
+    if (a.length >= 5) {
+      for (const b of anchorsB) {
+        if (matchedB.has(b) || b.length < 5) continue;
+        if (trigramDiceSimilarity(a, b) >= 0.72) {
+          matchedB.add(b);
+          sharedCount++;
+          matchedFuzzy = true;
+          break;
+        }
+      }
+    }
+
+    if (matchedFuzzy) continue;
+
+    // Strong PPMI co-occurrence link fallback in today's news cycle
+    if (ppmiGraph) {
+      const neighbors = ppmiGraph.neighbors.get(a);
+      if (neighbors) {
+        for (let i = 0; i < neighbors.length; i++) {
+          const nb = neighbors[i];
+          if (nb.ppmi < 3.2) break;
+          if (anchorsB.has(nb.token) && !matchedB.has(nb.token)) {
+            matchedB.add(nb.token);
+            sharedCount++;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return sharedCount;
+}
+
 export function areHeadlinesSameStory(
   tokensA: Set<string>,
   tokensB: Set<string>,
@@ -767,7 +891,8 @@ export function areHeadlinesSameStory(
   categoryA?: NewsCategory,
   categoryB?: NewsCategory,
   anchorsAOverride?: Set<string>,
-  anchorsBOverride?: Set<string>
+  anchorsBOverride?: Set<string>,
+  idfLookup?: Map<string, number>
 ): boolean {
   if (titleA && isRoundupHeadline(titleA)) return false;
   if (titleB && isRoundupHeadline(titleB)) return false;
@@ -778,51 +903,66 @@ export function areHeadlinesSameStory(
   if (hasDistinctQuarterMismatch(tokensA, tokensB)) return false;
   if (titleA && titleB && hasOppositeMarketDirection(titleA, titleB)) return false;
 
+  const anchorsA =
+    anchorsAOverride ?? (titleA ? extractAnchorTokens(titleA) : new Set<string>());
+  const anchorsB =
+    anchorsBOverride ?? (titleB ? extractAnchorTokens(titleB) : new Set<string>());
+
+  let sharedAnchorCount = 0;
   if (titleA && titleB) {
-    const anchorsA = anchorsAOverride ?? extractAnchorTokens(titleA);
-    const anchorsB = anchorsBOverride ?? extractAnchorTokens(titleB);
-    let sharedAnchor = false;
-    for (const a of anchorsA) {
-      if (anchorsB.has(a)) {
-        sharedAnchor = true;
-        break;
-      }
-    }
-    if (!sharedAnchor) return false;
+    sharedAnchorCount = countSharedAnchorsFuzzy(anchorsA, anchorsB);
+    if (sharedAnchorCount < 1) return false;
   }
 
-  let weightA = 0;
+  const baseWeight = (t: string): number => {
+    const idf = idfLookup?.get(t);
+    if (idf !== undefined) return idf;
+    return HUB_TOKENS.has(t) ? 0.35 : 1.15;
+  };
+
+  let sumA = 0;
+  let normSqA = 0;
   for (const t of tokensA) {
-    weightA += HUB_TOKENS.has(t) ? 0.25 : 1.0;
+    const w = baseWeight(t) + (anchorsA.has(t) ? 0.35 : 0);
+    sumA += w;
+    normSqA += w * w;
   }
-  let weightB = 0;
+
+  let sumB = 0;
+  let normSqB = 0;
   for (const t of tokensB) {
-    weightB += HUB_TOKENS.has(t) ? 0.25 : 1.0;
+    const w = baseWeight(t) + (anchorsB.has(t) ? 0.35 : 0);
+    sumB += w;
+    normSqB += w * w;
   }
 
   let sharedSpecific = 0;
-  let sharedWeighted = 0;
+  let sharedSum = 0;
+  let dot = 0;
   for (const t of tokensA) {
-    if (tokensB.has(t)) {
-      const w = HUB_TOKENS.has(t) ? 0.25 : 1.0;
-      sharedWeighted += w;
-      if (!HUB_TOKENS.has(t)) {
-        sharedSpecific++;
-      }
+    if (!tokensB.has(t)) continue;
+    const wA = baseWeight(t) + (anchorsA.has(t) ? 0.35 : 0);
+    const wB = baseWeight(t) + (anchorsB.has(t) ? 0.35 : 0);
+    const w = (wA + wB) * 0.5;
+    sharedSum += w;
+    dot += wA * wB;
+    if (!HUB_TOKENS.has(t)) {
+      sharedSpecific++;
     }
   }
 
   if (sharedSpecific < 2) return false;
 
-  const minWeight = Math.min(weightA, weightB);
-  const unionWeight = weightA + weightB - sharedWeighted;
-  if (minWeight <= 0 || unionWeight <= 0) return false;
+  const minSum = Math.min(sumA, sumB);
+  const denomCos = Math.sqrt(normSqA) * Math.sqrt(normSqB);
+  if (minSum <= 0 || denomCos <= 0) return false;
 
-  const weightedOverlap = sharedWeighted / minWeight;
-  const weightedJaccard = sharedWeighted / unionWeight;
+  const idfOverlap = sharedSum / minSum;
+  const idfCosine = dot / denomCos;
 
-  if (weightedOverlap >= 0.56) return true;
-  if (weightedJaccard >= 0.38 && sharedSpecific >= 3) return true;
+  if (idfCosine >= 0.46) return true;
+  if (idfOverlap >= 0.58) return true;
+  if (idfCosine >= 0.38 && sharedAnchorCount >= 2) return true;
   return false;
 }
 
@@ -1083,8 +1223,10 @@ export function extractMacroFigures(title: string, summary: string = ''): string
   return results;
 }
 
+const TEN_MINUTES_MS = 10 * 60 * 1000;
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+const FORTY_FIVE_MINUTES_MS = 45 * 60 * 1000;
 
 function computeClusterVelocity(
   sourcesMap: Map<string, ClusteredSource>
@@ -1132,8 +1274,22 @@ function computeClusterVelocity(
     }
   }
 
+  // Continuous Hawkes self-excitation check across unique canonical publisher arrivals
+  const latestMs = timestamps[0];
+  let cascadeExcitation = 0;
+  if (Date.now() - latestMs <= FORTY_FIVE_MINUTES_MS) {
+    for (let i = 1; i < timestamps.length; i++) {
+      const dt = latestMs - timestamps[i];
+      if (dt >= 0) {
+        cascadeExcitation += Math.exp(-dt / TEN_MINUTES_MS);
+      }
+    }
+  }
+
   const isSurge =
-    min3SpanMs <= FIFTEEN_MINUTES_MS || min4SpanMs <= THIRTY_MINUTES_MS;
+    min3SpanMs <= FIFTEEN_MINUTES_MS ||
+    min4SpanMs <= THIRTY_MINUTES_MS ||
+    cascadeExcitation >= 1.65;
 
   if (!isSurge) {
     return { isSurge: false, velocityWiresCount };
@@ -1216,6 +1372,7 @@ interface CachedItemIntelligence {
   signalTags: SignalTag[];
   extractedFigures: string[];
   baseSearchText: string;
+  nbMatureAtCache: boolean;
 }
 
 const MAX_ITEM_INTEL_CACHE = 10000;
@@ -1224,7 +1381,8 @@ const itemIntelCache = new Map<string, CachedItemIntelligence>();
 function getOrComputeItemIntelligence(item: NewsItem): CachedItemIntelligence {
   const cacheKey = `${item.id}::${item.title}`;
   const cached = itemIntelCache.get(cacheKey);
-  if (cached) {
+  const nbMatureNow = getNaiveBayesTrainedDocCount() >= 40;
+  if (cached && !(item.isGoogleNews && !cached.nbMatureAtCache && nbMatureNow)) {
     // Refresh LRU recency
     itemIntelCache.delete(cacheKey);
     itemIntelCache.set(cacheKey, cached);
@@ -1279,6 +1437,7 @@ function getOrComputeItemIntelligence(item: NewsItem): CachedItemIntelligence {
     signalTags,
     extractedFigures,
     baseSearchText,
+    nbMatureAtCache: nbMatureNow,
   };
 
   if (itemIntelCache.size >= MAX_ITEM_INTEL_CACHE) {
@@ -1315,6 +1474,30 @@ export function processNewsRiver(
   const watchlistMatchers = compileWatchlistMatchers(watchlistKeywords);
   const fallbackNowMs = Date.now();
   const skipClustering = Boolean(options?.skipClustering);
+
+  // Warm-train Online Naive Bayes on authoritative items before classifying ambiguous wires
+  if (!skipClustering && items.length > 0) {
+    const authBatch: Array<{
+      title: string;
+      summary?: string;
+      category?: NewsCategory;
+      source?: string;
+    }> = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it.isGoogleNews) {
+        authBatch.push({
+          title: it.title,
+          summary: it.summary,
+          category: it.category,
+          source: it.source,
+        });
+      }
+    }
+    if (authBatch.length > 0) {
+      trainCategoryClassifierBatch(authBatch);
+    }
+  }
 
   const normalized = items
     .filter((item) => {
@@ -1359,6 +1542,21 @@ export function processNewsRiver(
     });
   }
 
+  // Dynamic O(N) live Corpus-IDF map so flooding macro words deflate automatically
+  const corpusDocFreq = new Map<string, number>();
+  const totalNormDocs = normalized.length;
+  for (let i = 0; i < totalNormDocs; i++) {
+    const tks = normalized[i].intel.tokens;
+    for (const t of tks) {
+      corpusDocFreq.set(t, (corpusDocFreq.get(t) || 0) + 1);
+    }
+  }
+  const corpusIdf = new Map<string, number>();
+  for (const [t, df] of corpusDocFreq.entries()) {
+    const idf = Math.log(1 + (totalNormDocs + 1) / (df + 1.5));
+    corpusIdf.set(t, HUB_TOKENS.has(t) ? idf * 0.55 : idf);
+  }
+
   const clusters: StoryCluster[] = [];
   const clusterIntelMap = new WeakMap<StoryCluster, CachedItemIntelligence>();
   const tokenToClusterIndices = new Map<string, number[]>();
@@ -1400,7 +1598,8 @@ export function processNewsRiver(
             item.category,
             cluster.master.category,
             anchors,
-            cluster.anchors
+            cluster.anchors,
+            corpusIdf
           )
         ) {
           matchedCluster = cluster;
@@ -1489,6 +1688,48 @@ export function processNewsRiver(
         ? masterIntel.extractedFigures
         : extractMacroFigures(c.master.title, c.master.summary),
     };
+
+    // Information-theoretic corpus surprisal urgency assist (novel vocabulary breaking shocks)
+    const isUrgencyExcluded =
+      finalized.category === 'entertainment' ||
+      finalized.category === 'sports' ||
+      LOW_URGENCY_EXCLUSIONS.some((rx) =>
+        rx.test(`${finalized.title} ${finalized.summary || ''}`)
+      );
+    if (!isUrgencyExcluded) {
+      let meanAnchorIdf = 0;
+      if (c.anchors && c.anchors.size > 0) {
+        let idfSum = 0;
+        let idfCount = 0;
+        for (const anchor of c.anchors) {
+          const val = corpusIdf.get(anchor);
+          if (val !== undefined) {
+            idfSum += val;
+            idfCount++;
+          }
+        }
+        meanAnchorIdf = idfCount > 0 ? idfSum / idfCount : 0;
+      }
+      const hasQuantFigure = Boolean(
+        finalized.extractedFigures && finalized.extractedFigures.length > 0
+      );
+      if (
+        finalized.urgency === 'standard' &&
+        meanAnchorIdf >= 4.2 &&
+        (hasQuantFigure || velocity.velocityWiresCount >= 2)
+      ) {
+        finalized.urgency = 'developing';
+      }
+      if (
+        finalized.urgency === 'developing' &&
+        velocity.isSurge &&
+        velocity.velocityWiresCount >= 4 &&
+        (hasQuantFigure || (finalized.signalTags?.length || 0) > 0)
+      ) {
+        finalized.urgency = 'flash';
+      }
+    }
+
     return {
       ...finalized,
       matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),

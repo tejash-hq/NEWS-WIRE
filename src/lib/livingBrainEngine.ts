@@ -1187,26 +1187,139 @@ function hasNegationInLookbehind(words: string[], startIndex: number): boolean {
   return false;
 }
 
+const REGIME_SEED_ANCHORS: Record<string, RegimePole> = {
+  // riskOn
+  rally: 'riskOn',
+  surge: 'riskOn',
+  inflow: 'riskOn',
+  upgrade: 'riskOn',
+  rebound: 'riskOn',
+  boom: 'riskOn',
+  oversubscribed: 'riskOn',
+  // riskOff
+  plunge: 'riskOff',
+  slump: 'riskOff',
+  selloff: 'riskOff',
+  outflow: 'riskOff',
+  crash: 'riskOff',
+  tumble: 'riskOff',
+  downgrade: 'riskOff',
+  bloodbath: 'riskOff',
+  // hawkish
+  hike: 'hawkish',
+  hawkish: 'hawkish',
+  tighten: 'hawkish',
+  // dovish
+  cut: 'dovish',
+  dovish: 'dovish',
+  stimulus: 'dovish',
+  ease: 'dovish',
+  relief: 'dovish',
+  // regTight
+  penalty: 'regTight',
+  crackdown: 'regTight',
+  probe: 'regTight',
+  ban: 'regTight',
+  raid: 'regTight',
+  compliance: 'regTight',
+  // geoStress
+  airstrike: 'geoStress',
+  missile: 'geoStress',
+  sanction: 'geoStress',
+  tariff: 'geoStress',
+  embargo: 'geoStress',
+  escalation: 'geoStress',
+  retaliation: 'geoStress',
+  conflict: 'geoStress',
+};
+
+const REGIME_PROPAGATION_MIN_PPMI = 1.8;
+
+function buildPropagatedPolarityLexicon(
+  graph: PpmiGraph | null
+): Map<string, { axis: RegimePole; weight: number }> {
+  const propagatedWeights = new Map<string, { axis: RegimePole; weight: number }>();
+  if (!graph || graph.neighbors.size === 0) return propagatedWeights;
+
+  const candidateAxisScores = new Map<string, Partial<Record<RegimePole, number>>>();
+  const seedEntries = Object.entries(REGIME_SEED_ANCHORS);
+
+  for (let s = 0; s < seedEntries.length; s++) {
+    const [seedToken, axis] = seedEntries[s];
+    const neighbors = graph.neighbors.get(seedToken);
+    if (!neighbors || neighbors.length === 0) continue;
+
+    for (let j = 0; j < neighbors.length; j++) {
+      const nb = neighbors[j];
+      if (nb.ppmi < REGIME_PROPAGATION_MIN_PPMI) break;
+      const tok = nb.token;
+      if (
+        !tok ||
+        tok.length < 3 ||
+        tok in REGIME_SEED_ANCHORS ||
+        tok in REGIME_WORD_TRIGGERS ||
+        REGIME_NEGATION_WORDS.has(tok)
+      ) {
+        continue;
+      }
+      const w = Math.min(0.48, Math.tanh(nb.ppmi / 3.5) * 0.45);
+      let axisMap = candidateAxisScores.get(tok);
+      if (!axisMap) {
+        axisMap = {};
+        candidateAxisScores.set(tok, axisMap);
+      }
+      axisMap[axis] = (axisMap[axis] || 0) + w;
+    }
+  }
+
+  for (const [token, axisMap] of candidateAxisScores.entries()) {
+    let topAxis: RegimePole | null = null;
+    let topScore = 0;
+    let runnerUpScore = 0;
+
+    for (const [axisKey, score] of Object.entries(axisMap)) {
+      if (score === undefined || score <= 0) continue;
+      if (score > topScore) {
+        runnerUpScore = topScore;
+        topScore = score;
+        topAxis = axisKey as RegimePole;
+      } else if (score > runnerUpScore) {
+        runnerUpScore = score;
+      }
+    }
+
+    if (topAxis && (runnerUpScore === 0 || topScore >= runnerUpScore * 1.5)) {
+      propagatedWeights.set(token, {
+        axis: topAxis,
+        weight: Math.min(0.48, topScore),
+      });
+    }
+  }
+
+  return propagatedWeights;
+}
+
 function applyRegimeHit(
   counts: Record<RegimePole, number>,
   pole: RegimePole,
-  negated: boolean
+  negated: boolean,
+  weight = 1.0
 ): void {
   if (!negated) {
-    counts[pole] += 1;
+    counts[pole] += weight;
     return;
   }
   // Invert polar opposites under negation; neutralize regulatory/geopolitical stress
-  if (pole === 'riskOn') counts.riskOff += 0.7;
-  else if (pole === 'riskOff') counts.riskOn += 0.5;
-  else if (pole === 'hawkish') counts.dovish += 0.7;
-  else if (pole === 'dovish') counts.hawkish += 0.7;
+  if (pole === 'riskOn') counts.riskOff += 0.7 * weight;
+  else if (pole === 'riskOff') counts.riskOn += 0.5 * weight;
+  else if (pole === 'hawkish') counts.dovish += 0.7 * weight;
+  else if (pole === 'dovish') counts.hawkish += 0.7 * weight;
 }
 
 /**
  * Negation-aware desk regime and polarity sensor over the latest 120 dispatches.
- * Uses a 3-word lookbehind negation window to avoid flipping headlines like
- * "RBI unlikely to hike rates" or "recession fears ease".
+ * Uses a 3-word lookbehind negation window and 1-hop PPMI graph label propagation
+ * to detect regime shifts without flipping negated headlines like "RBI unlikely to hike rates".
  */
 export function computeDeskRegimePulse(
   items: Pick<NewsItem, 'title' | 'summary' | 'category' | 'urgency'>[]
@@ -1219,6 +1332,9 @@ export function computeDeskRegimePulse(
     regTight: 0,
     geoStress: 0,
   };
+
+  const propagatedWeights = buildPropagatedPolarityLexicon(getLatestPpmiGraph());
+  const hasPropagated = propagatedWeights.size > 0;
 
   const limit = Math.min(items.length, 120);
   for (let i = 0; i < limit; i++) {
@@ -1248,20 +1364,32 @@ export function computeDeskRegimePulse(
         if (!matched) continue;
         for (let offset = 0; offset < plen; offset++) consumed[idx + offset] = 1;
         const negated = hasNegationInLookbehind(rawWords, idx);
-        applyRegimeHit(counts, phrase.pole, negated);
+        applyRegimeHit(counts, phrase.pole, negated, 1.0);
       }
     }
 
     for (let idx = 0; idx < rawWords.length; idx++) {
       if (consumed[idx]) continue;
       const w = rawWords[idx];
-      const pole = REGIME_WORD_TRIGGERS[w];
-      if (!pole) continue;
       const nextWord = rawWords[idx + 1] || '';
       const trailingEase =
         nextWord === 'ease' || nextWord === 'eases' || nextWord === 'averted' || nextWord === 'halted';
-      const negated = hasNegationInLookbehind(rawWords, idx) || trailingEase;
-      applyRegimeHit(counts, pole, negated);
+
+      const directPole = REGIME_WORD_TRIGGERS[w];
+      if (directPole) {
+        const negated = hasNegationInLookbehind(rawWords, idx) || trailingEase;
+        applyRegimeHit(counts, directPole, negated, 1.0);
+        continue;
+      }
+
+      if (hasPropagated && !REGIME_NEGATION_WORDS.has(w)) {
+        const prop =
+          propagatedWeights.get(w) ?? propagatedWeights.get(normalizeDeltaToken(w));
+        if (prop) {
+          const negated = hasNegationInLookbehind(rawWords, idx) || trailingEase;
+          applyRegimeHit(counts, prop.axis, negated, prop.weight);
+        }
+      }
     }
   }
 

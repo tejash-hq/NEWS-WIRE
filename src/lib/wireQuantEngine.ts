@@ -30,6 +30,8 @@ export interface TopicSpikeEntry {
   hasFlashOrSurge: boolean;
   dominantCategory: NewsCategory;
   sparklineBuckets: number[];
+  hawkesIntensity?: number;
+  momentum?: 'accelerating' | 'peaking' | 'cooling';
 }
 
 export interface TextRankSynthesisPoint {
@@ -326,15 +328,20 @@ interface TermAccumulator {
   sparkline: Float64Array; // 12 x 1h buckets (0 = oldest, 11 = newest)
   activeMentions: number;
   activeWeight: number;
+  maxActiveAgeMs: number;
   activePubs: Set<string>;
   activePubCounts: Map<string, number>;
+  bucketPubCounts: Map<string, number>;
+  eventTimestampsMs: number[];
+  eventWeights: number[];
   hasFlashOrSurge: boolean;
   catCounts: Map<NewsCategory, number>;
 }
 
 /**
- * Algorithm 1: Streaming EWMA & Z-Score Topic Spike Detector.
- * Uses zero-allocation charCode entity scanning and per-source canonical key caching.
+ * Algorithm 1: Streaming EWMA, Z-Score & Continuous-Time Hawkes Topic Spike Detector.
+ * Uses zero-allocation charCode entity scanning, per-source canonical key caching,
+ * and a fast 18-minute Hawkes self-excitation kernel with 12-minute momentum derivative.
  */
 export function computeTopicVelocitySpikes(
   items: NewsItem[],
@@ -346,6 +353,9 @@ export function computeTopicVelocitySpikes(
   const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
   const BUCKET_MS = 30 * 60 * 1000;
   const HOUR_MS = 60 * 60 * 1000;
+  const TAU_FAST_MS = 18 * 60 * 1000;
+  const LOOKBACK_MS = 12 * 60 * 1000;
+  const FOURTEEN_MINUTES_MS = 14 * 60 * 1000;
   const ALPHA = 0.22;
   const ACTIVE_WINDOW_MIN_BUCKET = 22; // b=22..23 -> trailing 60 minutes
 
@@ -385,8 +395,12 @@ export function computeTopicVelocitySpikes(
           sparkline: new Float64Array(12),
           activeMentions: 0,
           activeWeight: 0,
+          maxActiveAgeMs: -1,
           activePubs: new Set(),
           activePubCounts: new Map(),
+          bucketPubCounts: new Map(),
+          eventTimestampsMs: [],
+          eventWeights: [],
           hasFlashOrSurge: false,
           catCounts: new Map(),
         };
@@ -394,6 +408,10 @@ export function computeTopicVelocitySpikes(
       }
 
       acc.displayVotes.set(display, (acc.displayVotes.get(display) || 0) + 1);
+
+      // Per-30m-window per-publisher cap of 2 so one noisy feed cannot self-excite its own Hawkes kernel
+      const bucketPubKey = `${bucketIdx}:${pubKey}`;
+      const bucketPubSeen = acc.bucketPubCounts.get(bucketPubKey) || 0;
 
       if (isActiveBucket) {
         const pubSeen = acc.activePubCounts.get(pubKey) || 0;
@@ -403,14 +421,27 @@ export function computeTopicVelocitySpikes(
           acc.activePubs.add(pubKey);
           acc.activeMentions++;
           acc.activeWeight += storyWeight;
+          if (clampedAgeMs > acc.maxActiveAgeMs) {
+            acc.maxActiveAgeMs = clampedAgeMs;
+          }
           acc.buckets[bucketIdx] += storyWeight;
           acc.sparkline[sparkIdx] += 1;
+          if (bucketPubSeen < 2) {
+            acc.bucketPubCounts.set(bucketPubKey, bucketPubSeen + 1);
+            acc.eventTimestampsMs.push(clampedAgeMs);
+            acc.eventWeights.push(storyWeight);
+          }
         }
         if (isHighSignal) acc.hasFlashOrSurge = true;
         acc.catCounts.set(item.category, (acc.catCounts.get(item.category) || 0) + 1);
       } else {
         acc.buckets[bucketIdx] += storyWeight;
         acc.sparkline[sparkIdx] += 1;
+        if (bucketPubSeen < 2) {
+          acc.bucketPubCounts.set(bucketPubKey, bucketPubSeen + 1);
+          acc.eventTimestampsMs.push(clampedAgeMs);
+          acc.eventWeights.push(storyWeight);
+        }
       }
     }
   }
@@ -419,7 +450,13 @@ export function computeTopicVelocitySpikes(
 
   for (const [normalizedKey, acc] of termMap.entries()) {
     const distinctPublishers = acc.activePubs.size;
-    if (acc.activeMentions < 3 || distinctPublishers < 2) continue;
+    if (distinctPublishers < 2) continue;
+
+    const isFreshTwoWireBurst =
+      acc.activeMentions >= 2 &&
+      acc.maxActiveAgeMs >= 0 &&
+      acc.maxActiveAgeMs <= FOURTEEN_MINUTES_MS;
+    if (acc.activeMentions < 3 && !isFreshTwoWireBurst) continue;
 
     // Historical baseline: b = 0..21 (eleven 60m-equivalent windows = 22 half-hour buckets)
     let ewmaMean30 = acc.buckets[0];
@@ -437,8 +474,40 @@ export function computeTopicVelocitySpikes(
     const sigmaEff = Math.max(sigma, Math.sqrt(Math.max(mu, 0.4)), 0.65);
 
     const activeRate = acc.activeWeight;
-    const zScore = (activeRate - mu) / sigmaEff;
-    if (zScore < 1.6) continue;
+    const ewmaZScore = (activeRate - mu) / sigmaEff;
+
+    // Continuous-Time Hawkes Intensity Lambda(t) & 12-minute lookback momentum derivative
+    let lambdaNow = 0;
+    let lambdaPrev = 0;
+    let historicalWeightSum = 0;
+    const evAges = acc.eventTimestampsMs;
+    const evWeights = acc.eventWeights;
+    for (let k = 0; k < evAges.length; k++) {
+      const age = evAges[k];
+      const w = evWeights[k];
+      lambdaNow += w * Math.exp(-age / TAU_FAST_MS);
+      if (age >= LOOKBACK_MS) {
+        lambdaPrev += w * Math.exp(-(age - LOOKBACK_MS) / TAU_FAST_MS);
+      }
+      if (age > HOUR_MS) {
+        historicalWeightSum += w;
+      }
+    }
+
+    const muBase = historicalWeightSum / 36.67;
+    const hawkesZ = (lambdaNow - muBase) / Math.max(0.48, Math.sqrt(muBase + 0.25));
+    const effectiveZ = Math.max(ewmaZScore, hawkesZ * 0.92);
+    if (effectiveZ < 1.6) continue;
+
+    let momentum: 'accelerating' | 'peaking' | 'cooling';
+    const accelRatio = (lambdaNow - lambdaPrev) / Math.max(0.5, lambdaPrev);
+    if (lambdaNow > lambdaPrev * 1.22 && lambdaNow - lambdaPrev >= 0.45 && accelRatio > 0) {
+      momentum = 'accelerating';
+    } else if (lambdaNow < lambdaPrev * 0.82) {
+      momentum = 'cooling';
+    } else {
+      momentum = 'peaking';
+    }
 
     const multiplier = activeRate / Math.max(mu, 0.35);
 
@@ -469,9 +538,12 @@ export function computeTopicVelocitySpikes(
       sparklineBuckets[h] = acc.sparkline[h];
     }
 
-    const roundedZ = Math.round(zScore * 10) / 10;
+    const roundedZ = Math.round(effectiveZ * 10) / 10;
     const roundedMult = Math.round(multiplier * 10) / 10;
-    const rankScore = zScore * Math.log2(1 + distinctPublishers);
+    const roundedHawkes = Math.round(lambdaNow * 100) / 100;
+    const momentumFactor =
+      momentum === 'accelerating' ? 1.18 : momentum === 'cooling' ? 0.88 : 1.0;
+    const rankScore = effectiveZ * Math.log2(1 + distinctPublishers) * momentumFactor;
 
     scored.push({
       rankScore,
@@ -485,6 +557,8 @@ export function computeTopicVelocitySpikes(
         hasFlashOrSurge: acc.hasFlashOrSurge,
         dominantCategory,
         sparklineBuckets,
+        hawkesIntensity: roundedHawkes,
+        momentum,
       },
     });
   }

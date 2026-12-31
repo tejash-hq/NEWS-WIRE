@@ -134,6 +134,265 @@ function sanitizeClassifierText(text: string): string {
     .replace(CORP_DIRECTOR_REGEX, ' corporate_executive ');
 }
 
+// ============================================================================
+// Online Self-Training Multinomial Naive Bayes Engine (100% Pure TS, Bounded)
+// ============================================================================
+const DESK_ORDER: PrimaryDeskCategory[] = [
+  'india_markets',
+  'global_business',
+  'india',
+  'world',
+  'tech',
+  'politics',
+  'science',
+  'sports',
+  'entertainment',
+];
+const DESK_COUNT = DESK_ORDER.length;
+const DESK_TO_INDEX = new Map<PrimaryDeskCategory, number>(
+  DESK_ORDER.map((d, i) => [d, i])
+);
+
+const MAX_NB_VOCAB = 2400;
+const MAX_TRAINED_KEYS = 4000;
+const NB_SMOOTHING_ALPHA = 0.45;
+const NB_DECAY_INTERVAL = 1500;
+const NB_DECAY_FACTOR = 0.97;
+const NB_MIN_DOCS_FOR_INFERENCE = 25;
+const NB_BASE_DESK_MASS = DESK_COUNT * NB_SMOOTHING_ALPHA;
+const LOG_DESK_COUNT = Math.log(DESK_COUNT);
+
+const DEDICATED_BEAT_FEED_IDS = new Set<string>([
+  'mc-results',
+  'mc-ipo',
+  'mc-buzzing',
+  'cnbctv18-market',
+  'et-stocks',
+  'et-markets-top',
+  'bloomberg-markets',
+  'bloomberg-economics',
+  'wsj-markets',
+  'techcrunch',
+  'theverge',
+  'arstechnica',
+  'venturebeat-ai',
+  'inc42-feed',
+  'entrackr',
+  'pib-official',
+  'bbc-sport',
+  'espn-global',
+  'sky-sports',
+]);
+
+const DEDICATED_BEAT_SOURCE_REGEX =
+  /\b(techcrunch|the verge|ars technica|venturebeat|inc42|entrackr|pib official|bbc sport|sky sports|espn|espncricinfo|bloomberg markets|bloomberg economics|wsj markets)\b/i;
+
+const NB_STOP_WORDS = new Set<string>([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after',
+  'amid', 'about', 'under', 'above', 'more', 'than', 'will', 'have', 'has', 'had',
+  'been', 'being', 'were', 'was', 'are', 'not', 'but', 'all', 'its', 'their', 'our',
+  'your', 'his', 'her', 'who', 'what', 'when', 'where', 'why', 'how', 'can', 'may',
+  'could', 'would', 'should', 'says', 'said', 'say', 'report', 'reports', 'reported',
+  'news', 'live', 'updates', 'update', 'latest', 'breaking', 'watch', 'video', 'today',
+  'just', 'now', 'new', 'first', 'next', 'top', 'big', 'key', 'here', 'know', 'check',
+  'out', 'off', 'back', 'down', 'near', 'still', 'also', 'very', 'much', 'most', 'some',
+  'such', 'only', 'then', 'them', 'they', 'there', 'these', 'those', 'while', 'during',
+  'between', 'through', 'against', 'before', 'since', 'until', 'without', 'within',
+  'india', 'indian', 'global', 'world', 'story', 'full', 'details', 'ahead', 'set',
+  'percent', 'pct', 'tells', 'told', 'asks', 'asked', 'year', 'years', 'day', 'days',
+]);
+
+const nbTokenCounts = new Map<string, Float64Array>();
+const nbDeskTotals = new Float64Array(DESK_COUNT).fill(NB_BASE_DESK_MASS);
+const nbDocCounts = new Float64Array(DESK_COUNT).fill(1);
+const trainedItemKeys = new Set<string>();
+let nbTotalTrainedDocs = 0;
+let nbDocsSinceDecay = 0;
+
+export function getNaiveBayesTrainedDocCount(): number {
+  return nbTotalTrainedDocs;
+}
+
+function tokenizeNbText(text: string, maxTokens: number): string[] {
+  if (!text) return [];
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  const raw = cleaned.split(' ');
+  const out: string[] = [];
+  for (let i = 0; i < raw.length && out.length < maxTokens; i++) {
+    const tok = raw[i];
+    if (tok.length < 3 || NB_STOP_WORDS.has(tok)) continue;
+    if (/^\d+$/.test(tok)) continue;
+    out.push(tok);
+  }
+  return out;
+}
+
+function extractNbFeatures(cleanTitle: string, cleanSummary: string): string[] {
+  const titleTokens = tokenizeNbText(cleanTitle, 20);
+  const summaryTokens = tokenizeNbText(cleanSummary, 24);
+  const features: string[] = [];
+
+  // 2x title unigram repetition vs 1x summary unigrams + adjacent title bigrams
+  for (let i = 0; i < titleTokens.length; i++) {
+    const t = titleTokens[i];
+    features.push(t, t);
+    if (i + 1 < titleTokens.length) {
+      features.push(`${t}_${titleTokens[i + 1]}`);
+    }
+  }
+  for (let i = 0; i < summaryTokens.length; i++) {
+    features.push(summaryTokens[i]);
+  }
+  return features;
+}
+
+function pruneLowestMassNbToken(): void {
+  let lowestKey: string | null = null;
+  let lowestMass = Infinity;
+  let lowestVec: Float64Array | null = null;
+
+  for (const [key, vec] of nbTokenCounts.entries()) {
+    let mass = 0;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      mass += vec[c];
+    }
+    if (mass < lowestMass) {
+      lowestMass = mass;
+      lowestKey = key;
+      lowestVec = vec;
+    }
+  }
+
+  if (lowestKey !== null && lowestVec !== null) {
+    nbTokenCounts.delete(lowestKey);
+    for (let c = 0; c < DESK_COUNT; c++) {
+      nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] - lowestVec[c]);
+    }
+  }
+}
+
+function applyNbExponentialDecay(): void {
+  for (const vec of nbTokenCounts.values()) {
+    for (let c = 0; c < DESK_COUNT; c++) {
+      vec[c] *= NB_DECAY_FACTOR;
+    }
+  }
+  for (let c = 0; c < DESK_COUNT; c++) {
+    nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] * NB_DECAY_FACTOR);
+    nbDocCounts[c] = Math.max(1, nbDocCounts[c] * NB_DECAY_FACTOR);
+  }
+}
+
+function trainOnlineNbExample(
+  rawTitle: string,
+  features: string[],
+  desk: PrimaryDeskCategory
+): void {
+  if (!rawTitle || features.length === 0) return;
+  const dedupKey = rawTitle.slice(0, 72).toLowerCase();
+  if (!dedupKey || trainedItemKeys.has(dedupKey)) return;
+
+  const deskIdx = DESK_TO_INDEX.get(desk);
+  if (deskIdx === undefined) return;
+
+  if (trainedItemKeys.size >= MAX_TRAINED_KEYS) {
+    const oldest = trainedItemKeys.values().next().value;
+    if (oldest !== undefined) trainedItemKeys.delete(oldest);
+  }
+  trainedItemKeys.add(dedupKey);
+
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
+    let counts = nbTokenCounts.get(f);
+    if (!counts) {
+      if (nbTokenCounts.size >= MAX_NB_VOCAB) {
+        pruneLowestMassNbToken();
+      }
+      counts = new Float64Array(DESK_COUNT);
+      nbTokenCounts.set(f, counts);
+    }
+    counts[deskIdx] += 1;
+    nbDeskTotals[deskIdx] += 1;
+  }
+
+  nbDocCounts[deskIdx] += 1;
+  nbTotalTrainedDocs += 1;
+  nbDocsSinceDecay += 1;
+
+  if (nbDocsSinceDecay >= NB_DECAY_INTERVAL) {
+    nbDocsSinceDecay = 0;
+    applyNbExponentialDecay();
+  }
+}
+
+function scoreOnlineNaiveBayes(
+  features: string[]
+): { probs: Float64Array; confidence: number } | null {
+  if (nbTotalTrainedDocs < NB_MIN_DOCS_FOR_INFERENCE || features.length === 0) {
+    return null;
+  }
+  const vocabSize = Math.max(1, nbTokenCounts.size);
+  let totalDocs = 0;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    totalDocs += nbDocCounts[c];
+  }
+
+  const logProb = new Float64Array(DESK_COUNT);
+  const alphaVocab = NB_SMOOTHING_ALPHA * vocabSize;
+  const logDenom = new Float64Array(DESK_COUNT);
+
+  for (let c = 0; c < DESK_COUNT; c++) {
+    logProb[c] = Math.log((nbDocCounts[c] + 1) / (totalDocs + DESK_COUNT));
+    logDenom[c] = Math.log(nbDeskTotals[c] + alphaVocab);
+  }
+
+  for (let i = 0; i < features.length; i++) {
+    const counts = nbTokenCounts.get(features[i]);
+    if (!counts) continue;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      logProb[c] += Math.log(counts[c] + NB_SMOOTHING_ALPHA) - logDenom[c];
+    }
+  }
+
+  let maxLog = -Infinity;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    if (logProb[c] > maxLog) maxLog = logProb[c];
+  }
+
+  const probs = new Float64Array(DESK_COUNT);
+  let sumExp = 0;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    const e = Math.exp(logProb[c] - maxLog);
+    probs[c] = e;
+    sumExp += e;
+  }
+
+  let entropy = 0;
+  const invSum = sumExp > 0 ? 1 / sumExp : 1 / DESK_COUNT;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    const p = sumExp > 0 ? probs[c] * invSum : 1 / DESK_COUNT;
+    probs[c] = p;
+    if (p > 1e-12) {
+      entropy -= p * Math.log(p);
+    }
+  }
+
+  const confidence = Math.max(0, Math.min(1, 1 - entropy / LOG_DESK_COUNT));
+  return { probs, confidence };
+}
+
+function isDedicatedBeatSubFeed(feedId: string, source: string, baseline?: PrimaryDeskCategory): boolean {
+  if (!baseline) return false;
+  if (feedId && DEDICATED_BEAT_FEED_IDS.has(feedId)) return true;
+  if (source && DEDICATED_BEAT_SOURCE_REGEX.test(source)) return true;
+  return false;
+}
+
 function normalizeLegacyBaseline(
   defaultCat?: NewsCategory,
   hasIndiaCue?: boolean
@@ -162,11 +421,14 @@ export function classifyStoryCategory(
   const feedId = (input.feedId || '').trim();
   const allowHardLock = input.isLockedFeed !== false;
   const combinedRaw = `${source} ${title} ${summary} ${input.location || ''}`;
+  const cleanTitle = sanitizeClassifierText(title);
+  const cleanSummary = sanitizeClassifierText(summary);
 
   // 1. Hard-Locked Dedicated Single-Industry Feeds & Sources ONLY (bypassed on failover/Google News)
   if (allowHardLock) {
     if (feedId && HARD_LOCKED_FEED_IDS.has(feedId)) {
       const lockedCat = HARD_LOCKED_FEED_IDS.get(feedId)!;
+      trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), lockedCat);
       const subCategory =
         feedId === 'gnews-culture' || input.subCategory === 'culture'
           ? 'culture'
@@ -176,6 +438,7 @@ export function classifyStoryCategory(
 
     for (const rule of HARD_LOCKED_SOURCE_MAP) {
       if (rule.pattern.test(source)) {
+        trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), rule.category);
         const subCategory =
           rule.subCategory || (input.subCategory === 'culture' ? 'culture' : input.subCategory);
         return { category: rule.category, subCategory };
@@ -210,8 +473,6 @@ export function classifyStoryCategory(
     scores[baseline] += 2.0;
   }
 
-  const cleanTitle = sanitizeClassifierText(title);
-  const cleanSummary = sanitizeClassifierText(summary);
   const isBoxOfficeReport = BOX_OFFICE_COLLECTION_REGEX.test(combinedRaw);
 
   const applyWeightedRegex = (
@@ -260,11 +521,12 @@ export function classifyStoryCategory(
   applyWeightedRegex('world', WORLD_STRONG_REGEX, 6.0, 3.0);
 
   // Foreign South-Asian Neighbor Domestic News (override Indian portal/gnews-india baseline unless India is in headline)
+  const hasForeignNeighborTitle = FOREIGN_NEIGHBOR_DOMESTIC_REGEX.test(cleanTitle);
+  const hasIndiaTitleCue =
+    INDIA_CUE_REGEX.test(cleanTitle) || RUPEE_SYMBOL_REGEX.test(cleanTitle);
+  const hasForeignNeighborNoIndia = hasForeignNeighborTitle && !hasIndiaTitleCue;
   applyWeightedRegex('world', FOREIGN_NEIGHBOR_DOMESTIC_REGEX, 6.0, 3.0);
-  if (
-    FOREIGN_NEIGHBOR_DOMESTIC_REGEX.test(cleanTitle) &&
-    !(INDIA_CUE_REGEX.test(cleanTitle) || RUPEE_SYMBOL_REGEX.test(cleanTitle))
-  ) {
+  if (hasForeignNeighborNoIndia) {
     scores.india -= 4.0;
   }
 
@@ -322,6 +584,51 @@ export function classifyStoryCategory(
     scores.india += 1.8;
   }
 
+  // Evaluate pre-NB prior margins for self-supervised teacher gate
+  let priorTopCat: PrimaryDeskCategory = baseline || (hasIndiaContext ? 'india' : 'world');
+  let priorTopScore = -Infinity;
+  let priorSecondScore = -Infinity;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    const cat = DESK_ORDER[c];
+    const s = scores[cat];
+    if (s > priorTopScore) {
+      priorSecondScore = priorTopScore;
+      priorTopScore = s;
+      priorTopCat = cat;
+    } else if (s > priorSecondScore) {
+      priorSecondScore = s;
+    }
+  }
+
+  const nbFeatures = extractNbFeatures(cleanTitle, cleanSummary);
+
+  // Bayesian Log-Posterior Inference (fused onto scores BEFORE final winner check; respects all hard vetoes)
+  const nbResult = scoreOnlineNaiveBayes(nbFeatures);
+  if (nbResult) {
+    const { probs, confidence } = nbResult;
+    const scale = confidence * 5.5;
+    const blockEntSports = (hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const cat = DESK_ORDER[c];
+      if (blockEntSports && (cat === 'entertainment' || cat === 'sports')) continue;
+      if (isBoxOfficeReport && cat === 'india_markets') continue;
+      if (hasForeignNeighborNoIndia && cat === 'india') continue;
+      scores[cat] += probs[c] * scale;
+    }
+  }
+
+  // Self-Supervised Teacher Gate (trains on unambiguous ground-truth dispatches only)
+  const hasConflictVeto = hasPoliticalVeto || hasCrimeVeto || hasForeignNeighborNoIndia;
+  if (allowHardLock && isDedicatedBeatSubFeed(feedId, source, baseline) && !hasConflictVeto) {
+    trainOnlineNbExample(title, nbFeatures, baseline!);
+  } else if (
+    priorTopScore >= 6.0 &&
+    priorSecondScore <= 1.0 &&
+    !hasConflictVeto
+  ) {
+    trainOnlineNbExample(title, nbFeatures, priorTopCat);
+  }
+
   // Determine highest scoring category
   let bestCat: PrimaryDeskCategory = baseline || (hasIndiaContext ? 'india' : 'world');
   let bestScore = -Infinity;
@@ -356,6 +663,30 @@ export function classifyStoryCategory(
     category: finalCat,
     subCategory: isCultureSub ? 'culture' : input.subCategory,
   };
+}
+
+export function trainCategoryClassifierBatch(
+  items: Array<{
+    title: string;
+    summary?: string;
+    category?: NewsCategory;
+    source?: string;
+    feedId?: string;
+  }>
+): void {
+  if (!items || items.length === 0) return;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it.title) continue;
+    classifyStoryCategory({
+      title: it.title,
+      summary: it.summary,
+      defaultCat: it.category,
+      source: it.source,
+      feedId: it.feedId,
+      isLockedFeed: true,
+    });
+  }
 }
 
 export function detectStoryCategory(
