@@ -57,7 +57,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
       ? 'border-l-[3px] border-l-[var(--accent-urgent)]'
       : isSurge
       ? 'border-l-[3px] border-l-[var(--accent-warning)]'
-      : '';
+      : 'border-l-[3px] border-l-transparent';
 
     const clusterPillClass =
       clusterCount >= 5
@@ -69,7 +69,7 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
     return (
       <div
         onClick={() => onOpenStory(item)}
-        className={`wire-ticker-row-opt group border-b border-[var(--border-subtle)] px-3 py-2 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 text-xs ${
+        className={`wire-ticker-row-opt group border-b border-[var(--border-subtle)] px-3 py-2 sm:px-4 transition-colors duration-150 ease-out cursor-pointer flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 text-xs ${
           isSelected
             ? 'bg-[var(--bg-hover)]'
             : isFocused
@@ -77,18 +77,18 @@ export const NewsCardWire: React.FC<NewsCardWireProps> = React.memo(
             : 'wire-row-surface'
         } ${leftSpineClass} ${isFreshArrival ? 'wire-fresh-arrival' : ''}`}
       >
-        {/* Fixed Terminal Columns on sm+: Time (72px) + Category (76px) */}
-        <div className="relative z-[1] flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0">
+        {/* Fixed Terminal Columns: Time (56px / 64px) + Category (68px / 78px) */}
+        <div className="relative z-[1] flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
           <span
             title={fullIstTime}
-            className={`font-body font-semibold tabular-nums text-[11px] sm:w-[72px] shrink-0 whitespace-nowrap text-[var(--text-muted)] group-hover:text-[var(--text-primary)] ${
+            className={`font-body font-semibold text-[11px] w-[56px] sm:w-[64px] shrink-0 tabular-nums text-left whitespace-nowrap text-[var(--text-muted)] group-hover:text-[var(--text-primary)] ${
               isFreshArrival ? 'wire-fresh-time-muted' : ''
             }`}
           >
             {compactTime}
           </span>
 
-          <span className="font-display font-extrabold text-[var(--text-muted)] uppercase shrink-0 text-[10px] sm:w-[76px] whitespace-nowrap tracking-wider">
+          <span className="font-mono font-bold text-[var(--text-muted)] uppercase text-[10px] w-[68px] sm:w-[78px] shrink-0 text-left whitespace-nowrap overflow-hidden tracking-tight">
             [{formatCategoryShort(item.category)}]
           </span>
 

@@ -98,6 +98,19 @@ const ENTERTAINMENT_CONTEXT_REGEX =
 const CULTURE_CUE_REGEX =
   /\b(architecture biennale|architecture|art exhibition|contemporary art|literature|literary festival|booker|pulitzer|museum|heritage|gallery|biennale|sculpture|classical music|theatre festival)\b/i;
 
+const SUB_CHENNAI_SOUTH_REGEX =
+  /\b(chennai|tamil nadu|madras|bengaluru|bangalore|karnataka|hyderabad|telangana|andhra|kerala|kochi|coimbatore|madurai|south india)\b/i;
+const SUB_REGULATORY_REGEX =
+  /\b(sebi|rbi|circular|order|ban|penalty|compliance|regulator|regulatory|ministry|cabinet|policy|tribunal|sat|nclt|cci|irdai)\b/i;
+const SUB_INDICES_REGEX =
+  /\b(nifty|sensex|bank nifty|bse|nse|index|indices|market|markets|equity|equities|rally|selloff|fii|dii|futures|options|vix|gift nifty)\b/i;
+const SUB_STOCKS_REGEX =
+  /\b(stock|stocks|share|shares|buzzing|ipo|dividend|buyback|target price|brokerage|earnings|q1|q2|q3|q4|profit|revenue|results|block deal)\b/i;
+const SUB_MACRO_REGEX =
+  /\b(fed|federal reserve|ecb|boj|imf|world bank|inflation|gdp|recession|tariff|trade|central bank|interest rate|payroll|jobs|macro)\b/i;
+const SUB_AI_REGEX =
+  /\b(ai|artificial intelligence|llm|openai|anthropic|chatgpt|gemini|claude|deepseek|mistral|llama|model|agents?|inference|foundation model)\b/i;
+
 const SPORTS_STRONG_REGEX =
   /\b(cricket|ipl|bcci|t20|t20i|odi|wickets?|kohli|rohit sharma|bumrah|shubman gill|dhoni|suryakumar|premier league|champions league|europa league|fifa|la liga|bundesliga|serie a|messi|ronaldo|mbappe|haaland|formula 1|grand prix|verstappen|hamilton|wimbledon|grand slam|french open|us open|australian open|atp|wta|djokovic|alcaraz|sinner|nadal|nba|nfl|nhl|mlb|ncaa|cfp|cotton bowl|super bowl|touchdown|quarterfinal|semifinal|wtl|pkl|isl|steelers|ravens|blackhawks|lakers|celtics|warriors|yankees|dodgers|olympics|paralympics|badminton|bwf|pv sindhu|lakshya sen|chess|fide|gukesh|praggnanandhaa|carlsen|indian super league|pro kabaddi|test cricket|test match|test series|cricket match|odi match|t20 match|world cup|strike rate|hockey india)\b/i;
 
@@ -120,7 +133,29 @@ const FOREIGN_NEIGHBOR_DOMESTIC_REGEX =
   /\b(nepal|kathmandu|pokhara|sri lanka|colombo|kandy|bangladesh|dhaka|chittagong|maldives|male|bhutan|thimphu|islamabad|lahore|karachi|kabul|afghanistan|myanmar|yangon)\b/i;
 
 const TECH_STRONG_REGEX =
-  /\b(artificial intelligence|generative ai|llm|llms|openai|anthropic|chatgpt|gemini ai|claude ai|nvidia|semiconductors?|tsmc|qualcomm|intel|amd|foundry|apple|iphone|ios|android|microsoft|google|meta ai|cybersecurity|cyberattack|ransomware|zero-day|data breach|open source|saas|startup funding|unicorn|fintech|quantum computing|data center|gpu|microchip)\b/i;
+  /\b(artificial intelligence|generative ai|llm|llms|openai|anthropic|chatgpt|gemini ai|claude ai|nvidia|semiconductors?|tsmc|qualcomm|intel|amd|foundry|iphone|ios|android|microsoft|google|meta ai|cybersecurity|cyberattack|ransomware|zero-day|data breach|open source|saas|startup funding|unicorn|fintech|quantum computing|data center|gpu|microchip)\b/i;
+
+// Case-sensitive proper brand matcher (NO /i flag): avoids common-noun collisions like lowercase "apple", "amazon", "meta", "figure", "target"
+const TECH_PROPER_BRAND_REGEX =
+  /\b(?:Apple|Amazon|Meta|Alphabet|Figure|Cursor|Linear|Runway|Nothing|Snap|Discord|Slack|Stripe|Square|Block)\b/g;
+
+const TECH_BRAND_CONTEXT_REGEX =
+  /\b(?:AI|apps?|iOS|Mac|MacBook|iPhone|iPad|AirPods|Vision\s+Pro|chips?|CEO|cloud|AWS|Prime|stocks?|shares?|launch(?:es|ed)?|models?|API|users?|antitrust|software|devices?|hardware|retail|factory|factories|earnings|layoffs?|valuation|startup|funding)\b/i;
+
+function hasCaseSensitiveTechBrand(rawText: string): boolean {
+  if (!rawText) return false;
+  TECH_PROPER_BRAND_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  const hasContext = TECH_BRAND_CONTEXT_REGEX.test(rawText);
+  while ((match = TECH_PROPER_BRAND_REGEX.exec(rawText)) !== null) {
+    const prefix = rawText.slice(0, match.index);
+    const isMidSentence = /[A-Za-z0-9]/.test(prefix);
+    if (isMidSentence || hasContext) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const TECH_STAND_ALONE_AI_REGEX = /\bai\b/i;
 
@@ -532,6 +567,8 @@ export function getNaiveBayesTrainedDocCount(): number {
 interface NbToken {
   token: string;
   isCapitalized: boolean;
+  isAllLower: boolean;
+  rawIndex: number;
 }
 
 interface NbWeightedFeature {
@@ -578,7 +615,8 @@ function tokenizeNbText(text: string, maxTokens: number): NbToken[] {
 
     const ch0 = rawTok.charCodeAt(0);
     const isCapitalized = ch0 >= 65 && ch0 <= 90;
-    out.push({ token: lower, isCapitalized });
+    const isAllLower = /^[a-z]+$/.test(rawTok);
+    out.push({ token: lower, isCapitalized, isAllLower, rawIndex: i });
   }
   return out;
 }
@@ -611,6 +649,15 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
     // Title unigrams (weight 2.2)
     pushFeature(features, t, 2.2, true);
 
+    // Case-aware entity / common-noun features for non-initial headline words
+    if (cur.rawIndex > 0) {
+      if (cur.isCapitalized) {
+        pushFeature(features, `C:${t}`, 1.9, true);
+      } else if (cur.isAllLower) {
+        pushFeature(features, `lc:${t}`, 1.3, true);
+      }
+    }
+
     if (i + 1 < titleTokens.length) {
       const nextTok = titleTokens[i + 1].token;
       // Adjacent title word bigrams w1_w2 (weight 2.4)
@@ -623,9 +670,13 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
   }
 
   for (let i = 0; i < summaryTokens.length; i++) {
-    const t = summaryTokens[i].token;
+    const cur = summaryTokens[i];
+    const t = cur.token;
     // Summary unigrams (weight 1.0)
     pushFeature(features, t, 1.0, true);
+    if (cur.isCapitalized) {
+      pushFeature(features, `C:${t}`, 1.9, false);
+    }
   }
 
   return { features, titleTokenStrings };
@@ -774,7 +825,15 @@ export function reinforceCategoryClassifier(
 
 function scoreOnlineNaiveBayes(
   extracted: ExtractedNbFeatureSet
-): { probs: Float64Array; confidence: number; topProb: number; matchedFeatureCount: number } | null {
+): {
+  probs: Float64Array;
+  confidence: number;
+  topDesk: PrimaryDeskCategory;
+  topProb: number;
+  secondProb: number;
+  matchedFeatureCount: number;
+  matchedFeatureMass: number;
+} | null {
   const { features, titleTokenStrings } = extracted;
   if (nbTotalTrainedDocs < NB_MIN_DOCS_FOR_INFERENCE || features.length === 0) {
     return null;
@@ -885,18 +944,74 @@ function scoreOnlineNaiveBayes(
 
   let entropy = 0;
   let topProb = 0;
+  let secondProb = 0;
+  let topIdx = 0;
   const invSum = sumExp > 0 ? 1 / sumExp : 1 / DESK_COUNT;
   for (let c = 0; c < DESK_COUNT; c++) {
     const p = sumExp > 0 ? probs[c] * invSum : 1 / DESK_COUNT;
     probs[c] = p;
-    if (p > topProb) topProb = p;
+    if (p > topProb) {
+      secondProb = topProb;
+      topProb = p;
+      topIdx = c;
+    } else if (p > secondProb) {
+      secondProb = p;
+    }
     if (p > 1e-12) {
       entropy -= p * Math.log(p);
     }
   }
 
   const confidence = Math.max(0, Math.min(1, 1 - entropy / LOG_DESK_COUNT));
-  return { probs, confidence, topProb, matchedFeatureCount: matchedDirectBuckets.size };
+  return {
+    probs,
+    confidence,
+    topDesk: DESK_ORDER[topIdx],
+    topProb,
+    secondProb,
+    matchedFeatureCount: matchedDirectBuckets.size,
+    matchedFeatureMass,
+  };
+}
+
+/**
+ * Pure sub-desk enricher: preserves existing sub-desk filter pills without ever altering `category`.
+ */
+function resolveSubCategoryForDesk(
+  category: PrimaryDeskCategory,
+  cleanTitle: string,
+  fullText: string,
+  inputSubCategory?: string,
+  cultureHint = false
+): string | undefined {
+  const probe = `${cleanTitle} ${fullText}`;
+  if (category === 'entertainment') {
+    if (cultureHint || inputSubCategory === 'culture' || CULTURE_CUE_REGEX.test(probe)) {
+      return 'culture';
+    }
+    return inputSubCategory;
+  }
+  if (category === 'india') {
+    if (inputSubCategory === 'chennai_south' || SUB_CHENNAI_SOUTH_REGEX.test(probe)) {
+      return 'chennai_south';
+    }
+    return inputSubCategory;
+  }
+  if (category === 'india_markets') {
+    if (SUB_REGULATORY_REGEX.test(probe)) return 'regulatory';
+    if (SUB_INDICES_REGEX.test(probe)) return 'indices';
+    if (SUB_STOCKS_REGEX.test(probe)) return 'stocks';
+    return inputSubCategory;
+  }
+  if (category === 'global_business') {
+    if (SUB_MACRO_REGEX.test(probe)) return 'macro';
+    return inputSubCategory;
+  }
+  if (category === 'tech') {
+    if (SUB_AI_REGEX.test(probe)) return 'ai';
+    return inputSubCategory;
+  }
+  return inputSubCategory;
 }
 
 function isDedicatedBeatSubFeed(feedId: string, source: string, baseline?: PrimaryDeskCategory): boolean {
@@ -941,22 +1056,28 @@ export function classifyStoryCategory(
   const combinedRaw = `${source} ${title} ${summary} ${input.location || ''}`;
   const cleanTitle = sanitizeClassifierText(title);
   const cleanSummary = sanitizeClassifierText(summary);
+  const combinedClean = `${cleanTitle} ${cleanSummary}`;
 
-  // 1. Hard-Locked Dedicated Single-Industry Feeds & Sources ONLY (bypassed on failover/Google News)
+  // Tier 1: Hard-Locked Dedicated Single-Beat Feeds & Sources ONLY (bypassed on failover/Google News)
   if (allowHardLock) {
     if (feedId && HARD_LOCKED_FEED_IDS.has(feedId)) {
       const lockedCat = HARD_LOCKED_FEED_IDS.get(feedId)!;
       trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), lockedCat);
-      const subCategory = input.subCategory === 'culture' ? 'culture' : input.subCategory;
-      return { category: lockedCat, subCategory };
+      return {
+        category: lockedCat,
+        subCategory: resolveSubCategoryForDesk(lockedCat, cleanTitle, combinedClean, input.subCategory),
+      };
     }
 
     for (const rule of HARD_LOCKED_SOURCE_MAP) {
       if (rule.pattern.test(source)) {
         trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), rule.category);
-        const subCategory =
-          rule.subCategory || (input.subCategory === 'culture' ? 'culture' : input.subCategory);
-        return { category: rule.category, subCategory };
+        return {
+          category: rule.category,
+          subCategory:
+            rule.subCategory ||
+            resolveSubCategoryForDesk(rule.category, cleanTitle, combinedClean, input.subCategory),
+        };
       }
     }
   }
@@ -969,9 +1090,58 @@ export function classifyStoryCategory(
   const hasIndiaMarketAuthority =
     hasIndiaContext || INDIA_BUSINESS_PUBLISHER_REGEX.test(source);
 
-  const { baseline, cultureHint } = normalizeLegacyBaseline(input.defaultCat, hasIndiaMarketAuthority);
+  const { baseline, cultureHint } = normalizeLegacyBaseline(
+    input.defaultCat,
+    hasIndiaMarketAuthority
+  );
 
-  // Initialize scores simultaneously across all 9 active desks
+  // Extract case-aware features & evaluate Living Brain FIRST before any legacy regexes
+  const nbFeatures = extractNbFeatures(cleanTitle, cleanSummary);
+  const nbResult = scoreOnlineNaiveBayes(nbFeatures);
+  const isDedicatedFeed = allowHardLock && isDedicatedBeatSubFeed(feedId, source, baseline);
+
+  // Tier 2: Living Brain Primary Authority — bypasses legacy regexes completely when clear
+  if (
+    nbResult &&
+    nbTotalTrainedDocs >= 45 &&
+    nbResult.matchedFeatureMass >= 2.5 &&
+    nbResult.confidence >= 0.32 &&
+    nbResult.topProb - nbResult.secondProb >= 0.15
+  ) {
+    const isBoxOfficeFast = BOX_OFFICE_COLLECTION_REGEX.test(combinedRaw);
+    const hasConflictVetoFast =
+      POLITICAL_LEADER_GOVERNANCE_VETO_REGEX.test(combinedRaw) ||
+      CRIME_INVESTIGATION_VETO_REGEX.test(combinedRaw) ||
+      (FOREIGN_NEIGHBOR_DOMESTIC_REGEX.test(cleanTitle) &&
+        !INDIA_CUE_REGEX.test(cleanTitle) &&
+        !RUPEE_SYMBOL_REGEX.test(cleanTitle));
+
+    if (isDedicatedFeed && !hasConflictVetoFast) {
+      trainOnlineNbExample(title, nbFeatures, baseline!, 1.0);
+    } else if (
+      nbResult.matchedFeatureCount >= 4 &&
+      nbResult.confidence >= 0.78 &&
+      nbResult.topProb >= 0.86 &&
+      !hasConflictVetoFast &&
+      !(isBoxOfficeFast && nbResult.topDesk === 'india_markets')
+    ) {
+      trainOnlineNbExample(title, nbFeatures, nbResult.topDesk, 0.5);
+    }
+
+    return {
+      category: nbResult.topDesk,
+      subCategory: resolveSubCategoryForDesk(
+        nbResult.topDesk,
+        cleanTitle,
+        combinedClean,
+        input.subCategory,
+        cultureHint
+      ),
+    };
+  }
+
+  // Tier 3: Confusion / Cold-Start Legacy Fallback ONLY
+  // Runs ONLY when Living Brain is cold (<45 docs) or uncertain/low-margin.
   const scores: Record<PrimaryDeskCategory, number> = {
     india_markets: 0,
     global_business: 0,
@@ -1045,12 +1215,16 @@ export function classifyStoryCategory(
     scores.india -= 4.0;
   }
 
-  // Tech & AI Strong
+  // Tech & AI Strong (case-ambiguous brands matched strictly case-sensitively)
   const hasTechTitle =
-    TECH_STRONG_REGEX.test(cleanTitle) || TECH_STAND_ALONE_AI_REGEX.test(cleanTitle);
+    TECH_STRONG_REGEX.test(cleanTitle) ||
+    TECH_STAND_ALONE_AI_REGEX.test(cleanTitle) ||
+    hasCaseSensitiveTechBrand(cleanTitle);
   const hasTechSummary =
     Boolean(cleanSummary) &&
-    (TECH_STRONG_REGEX.test(cleanSummary) || TECH_STAND_ALONE_AI_REGEX.test(cleanSummary));
+    (TECH_STRONG_REGEX.test(cleanSummary) ||
+      TECH_STAND_ALONE_AI_REGEX.test(cleanSummary) ||
+      hasCaseSensitiveTechBrand(cleanSummary));
   if (hasTechTitle) scores.tech += 6.0;
   if (hasTechSummary) scores.tech += 3.0;
 
@@ -1071,7 +1245,6 @@ export function classifyStoryCategory(
   }
 
   // Hard Political / Crime / Governance Veto Against Entertainment & Sports
-  // (Except explicit biopics / documentaries / OTT series based on true events)
   const hasPoliticalVeto = POLITICAL_LEADER_GOVERNANCE_VETO_REGEX.test(combinedRaw);
   const hasCrimeVeto = CRIME_INVESTIGATION_VETO_REGEX.test(combinedRaw);
   const isOttDocuOrBiopic = OTT_DOCU_BIOPIC_EXCEPTION_REGEX.test(combinedRaw);
@@ -1086,7 +1259,7 @@ export function classifyStoryCategory(
     scores.sports -= 8.0;
   }
 
-  // Domestic Civic/Crime/Weather Anchor (helps non-entertainment stories from portal feeds exit ENT)
+  // Domestic Civic/Crime/Weather Anchor
   const domesticTarget: PrimaryDeskCategory = hasIndiaContext ? 'india' : 'world';
   if (DOMESTIC_CIVIC_SIGNAL_REGEX.test(cleanTitle)) {
     scores[domesticTarget] += 3.0;
@@ -1094,7 +1267,7 @@ export function classifyStoryCategory(
     scores[domesticTarget] += 1.5;
   }
 
-  // Indian National Anchor (prevents domestic civic/crime/metro/court items from leaking to World)
+  // Indian National Anchor
   if (hasIndiaContext && !WORLD_STRONG_REGEX.test(cleanTitle)) {
     scores.india += 1.8;
   }
@@ -1115,56 +1288,38 @@ export function classifyStoryCategory(
     }
   }
 
-  const nbFeatures = extractNbFeatures(cleanTitle, cleanSummary);
-
-  // Bayesian Log-Posterior Inference (decisive authority scaling smoothly 5.5 -> 10.5 as brain matures)
-  const nbResult = scoreOnlineNaiveBayes(nbFeatures);
-  let nbTopCat: PrimaryDeskCategory = priorTopCat;
-  let nbTopProb = 0;
+  // Soft blend of uncertain/cold Living Brain posterior (probs * 6.0)
   if (nbResult) {
-    const { probs, confidence, topProb } = nbResult;
-    nbTopProb = topProb;
-    const maturityT = Math.max(0, Math.min(1, (nbTotalTrainedDocs - 25) / (120 - 25)));
-    const maxAuthority = nbTotalTrainedDocs >= 120 ? 10.5 : 5.5 + maturityT * 5.0;
-    const scale = confidence * maxAuthority;
     const blockEntSports = (hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic;
-    const combinedClean = `${cleanTitle} ${cleanSummary}`;
     const hasSportsCue = SPORTS_STRONG_REGEX.test(combinedClean);
     const hasScienceCue = SCIENCE_STRONG_REGEX.test(combinedClean);
     for (let c = 0; c < DESK_COUNT; c++) {
       const cat = DESK_ORDER[c];
-      if (probs[c] === topProb) {
-        nbTopCat = cat;
-      }
       if (blockEntSports && (cat === 'entertainment' || cat === 'sports')) continue;
       if (priorTopScore >= 5.0 && cat === 'sports' && !hasSportsCue) continue;
       if (priorTopScore >= 5.0 && cat === 'science' && !hasScienceCue) continue;
       if (isBoxOfficeReport && cat === 'india_markets') continue;
       if (hasForeignNeighborNoIndia && cat === 'india') continue;
-      scores[cat] += probs[c] * scale;
+      scores[cat] += nbResult.probs[c] * 6.0;
     }
   }
 
-  // Two-Stage Self-Supervised Teacher Gate + Online EM Pseudo-Labeling
+  // Two-Stage Self-Supervised Teacher Gate (dedicated feeds + clear heuristic margins)
   const hasConflictVeto = hasPoliticalVeto || hasCrimeVeto || hasForeignNeighborNoIndia;
-  if (allowHardLock && isDedicatedBeatSubFeed(feedId, source, baseline) && !hasConflictVeto) {
+  if (isDedicatedFeed && !hasConflictVeto) {
     trainOnlineNbExample(title, nbFeatures, baseline!, 1.0);
-  } else if (
-    priorTopScore >= 6.0 &&
-    priorSecondScore <= 1.0 &&
-    !hasConflictVeto
-  ) {
+  } else if (priorTopScore >= 6.0 && priorSecondScore <= 1.0 && !hasConflictVeto) {
     trainOnlineNbExample(title, nbFeatures, priorTopCat, 1.0);
   } else if (
     nbResult &&
     nbResult.matchedFeatureCount >= 4 &&
     nbResult.confidence >= 0.78 &&
-    nbTopProb >= 0.86 &&
+    nbResult.topProb >= 0.86 &&
     !hasConflictVeto &&
-    !(isBoxOfficeReport && nbTopCat === 'india_markets') &&
-    !(hasForeignNeighborNoIndia && nbTopCat === 'india')
+    !(isBoxOfficeReport && nbResult.topDesk === 'india_markets') &&
+    !(hasForeignNeighborNoIndia && nbResult.topDesk === 'india')
   ) {
-    trainOnlineNbExample(title, nbFeatures, nbTopCat, 0.5);
+    trainOnlineNbExample(title, nbFeatures, nbResult.topDesk, 0.5);
   }
 
   // Determine highest scoring category
@@ -1191,15 +1346,15 @@ export function classifyStoryCategory(
     finalCat = bestScore > 0 ? bestCat : hasIndiaContext ? 'india' : 'world';
   }
 
-  const isCultureSub =
-    finalCat === 'entertainment' &&
-    (cultureHint ||
-      input.subCategory === 'culture' ||
-      CULTURE_CUE_REGEX.test(`${cleanTitle} ${cleanSummary}`));
-
   return {
     category: finalCat,
-    subCategory: isCultureSub ? 'culture' : input.subCategory,
+    subCategory: resolveSubCategoryForDesk(
+      finalCat,
+      cleanTitle,
+      combinedClean,
+      input.subCategory,
+      cultureHint
+    ),
   };
 }
 
