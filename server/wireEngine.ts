@@ -932,11 +932,17 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
   const pipeIdx = cleanTitle.lastIndexOf(' | ');
   if (pipeIdx > 12) {
     const possiblePipePub = cleanTitle.slice(pipeIdx + 3).trim();
-    if (possiblePipePub.length >= 2 && possiblePipePub.length <= 45) {
+    const isPortalSectionSuffix =
+      /(?:\(HT Tech\)|\(HT Lifestyle\)|News|LiveMint|India Today|Times of India)$/i.test(
+        possiblePipePub
+      );
+    const maxPipeLen = isPortalSectionSuffix ? 55 : 45;
+    if (possiblePipePub.length >= 2 && possiblePipePub.length <= maxPipeLen) {
       const pubLower = possiblePipePub.toLowerCase();
       const srcLower = resolvedSource.toLowerCase();
       const fbLower = fallbackSource.toLowerCase();
       if (
+        isPortalSectionSuffix ||
         pubLower === srcLower ||
         pubLower === fbLower ||
         srcLower.startsWith(pubLower) ||

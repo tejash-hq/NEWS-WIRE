@@ -67,6 +67,12 @@ const CELEBRITY_GOSSIP_HEADLINE_REGEX =
 const AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX =
   /\b(check\s+(?:the\s+)?deals?|big\s+price\s+cut|massive\s+price\s+cut|gets\s+(?:rs\.?|₹|\$)?\s*[\d,]+\s+(?:discount|price\s+cut|off)|available\s+(?:below|under)\s+(?:rs\.?|₹)\s*[\d,]+|flipkart\s+sale|amazon\s+(?:sale|deal|great\s+indian)|bank\s+offers?\s+and\s+discounts?|best\s+smartphones?\s+under|top\s+\d+\s+(?:phones|laptops|deals)|how\s+to\s+buy\s+online|coupon\s+code|promo\s+code)\b/i;
 
+const BUYING_GUIDE_LISTICLE_REGEX =
+  /\b(?:these\s+\d+\s+(?:portable|best|top|budget|affordable|must-have|smart)\b|can\s+come\s+in\s+handy\s+for\b|buying\s+guide\s*:|best\s+(?:tyre\s+inflators?|air\s+purifiers?|earbuds|smartwatches|power\s+banks?|trimmers?|vacuums?)\s+(?:under|in\s+india|for)\b|worth\s+buying\s+in\s+\d{4}\b)/i;
+
+const PORTAL_SECTION_SUFFIX_REGEX =
+  /(?:\(HT Tech\)|\(HT Lifestyle\)|News|LiveMint|India Today|Times of India)$/i;
+
 const RAW_SOCIAL_LEAK_REGEX =
   /^(?:>\s*|top\s+comment\s+on\s+|watch:\s*netizens\s+|netizens\s+react)|\b(fuck|shit|bitch|asshole)\b/i;
 
@@ -75,7 +81,8 @@ const ACTION_OR_CONNECTOR_CUE_REGEX =
 
 /**
  * Strips trailing " - Publisher" or " | Publisher" attribution suffixes when
- * the suffix is 2–45 characters and the remaining headline is non-empty.
+ * the suffix is 2–45 characters (or up to 55 chars for known portal section pipe
+ * suffixes such as "| Technology News (HT Tech)") and the remaining headline is non-empty.
  */
 export function stripTrailingPublisherSuffix(rawTitle: string): string {
   const normalized = (rawTitle || '').replace(/\s+/g, ' ').trim();
@@ -86,7 +93,10 @@ export function stripTrailingPublisherSuffix(rawTitle: string): string {
   if (sepIdx > 0) {
     const prefix = normalized.slice(0, sepIdx).trim();
     const suffix = normalized.slice(sepIdx + 3).trim();
-    if (prefix.length > 0 && suffix.length >= 2 && suffix.length <= 45) {
+    const isPortalPipeSuffix =
+      sepIdx === pipeIdx && PORTAL_SECTION_SUFFIX_REGEX.test(suffix);
+    const maxLen = isPortalPipeSuffix ? 55 : 45;
+    if (prefix.length > 0 && suffix.length >= 2 && suffix.length <= maxLen) {
       return prefix;
     }
   }
@@ -168,6 +178,9 @@ export function isValidEditorialNewsItem(
     CELEBRITY_GOSSIP_HEADLINE_REGEX.test(item.summary || '') ||
     AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX.test(stripped) ||
     AFFILIATE_DEAL_OR_GOSSIP_SPAM_REGEX.test(item.title || '') ||
+    BUYING_GUIDE_LISTICLE_REGEX.test(stripped) ||
+    BUYING_GUIDE_LISTICLE_REGEX.test(item.title || '') ||
+    BUYING_GUIDE_LISTICLE_REGEX.test(item.summary || '') ||
     RAW_SOCIAL_LEAK_REGEX.test(stripped) ||
     RAW_SOCIAL_LEAK_REGEX.test(item.title || '')
   ) {
