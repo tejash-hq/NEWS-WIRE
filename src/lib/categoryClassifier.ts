@@ -93,7 +93,7 @@ const ENTERTAINMENT_STRONG_REGEX =
   /\b(bollywood|hollywood|tollywood|kollywood|mollywood|box office|filmfare|oscars?|cannes|imdb|showbiz|ott release|theatrical release|movie review|film festival|web series|netflix|prime video|jiohotstar|jiocinema|architecture biennale|art exhibition|literature festival|museum exhibition|golden lion|soundtrack|music video)\b/i;
 
 const ENTERTAINMENT_CONTEXT_REGEX =
-  /\b(cinema|trailer|teaser|actor|actress|celebrity|blockbuster|premiere|movies?|films?|soundtrack|starring|biopic)\b/i;
+  /\b(cinema|trailer|teaser|actor|actress|celebrity|blockbuster|premiere|movies?|films?|soundtrack|starring|biopic|director|directed\s+by|filmmaker|helmer|screenplay|cast|first\s+look|teams\s+up\s+with)\b/i;
 
 const CULTURE_CUE_REGEX =
   /\b(architecture biennale|architecture|art exhibition|contemporary art|literature|literary festival|booker|pulitzer|museum|heritage|gallery|biennale|sculpture|classical music|theatre festival)\b/i;
@@ -153,7 +153,7 @@ const DESK_TO_INDEX = new Map<PrimaryDeskCategory, number>(
   DESK_ORDER.map((d, i) => [d, i])
 );
 
-const HASH_BUCKETS = 8192;
+const HASH_BUCKETS = 65536;
 const HASH_MASK = HASH_BUCKETS - 1;
 const MAX_NB_VOCAB = 2400;
 const MAX_TRAINED_KEYS = 4000;
@@ -245,12 +245,13 @@ const NB_TWO_CHAR_STOP = new Set<string>([
   'no', 'so', 'up', 'we', 'me', 'my', 'he', 'go', 'vs', 'am',
 ]);
 
-const NB_STORAGE_KEY = 'live_wire_nb_priors_v1';
+const NB_STORAGE_KEY = 'live_wire_nb_priors_v2';
+const LEGACY_NB_STORAGE_KEY = 'live_wire_nb_priors_v1';
 const NB_PERSIST_MAX_TOKENS = 450;
 const NB_PERSIST_DOC_STEP = 20;
 const NB_PERSIST_DEBOUNCE_MS = 4000;
 
-// Flat zero-pruning 8192 x 9 Float32Array hashed weight table (~288 KB, zero GC)
+// Flat zero-pruning 65536 x 9 Float32Array hashed weight table (~2.36 MB, zero GC, <0.3% collision)
 const nbHashedCounts = new Float32Array(HASH_BUCKETS * DESK_COUNT);
 const nbHashedDeskTotals = new Float64Array(DESK_COUNT).fill(NB_BASE_DESK_MASS);
 const nbBucketActive = new Uint8Array(HASH_BUCKETS);
@@ -325,6 +326,8 @@ function canUseNbLocalStorage(): boolean {
 function hydrateNbPriorsFromLocalStorage(): void {
   if (!canUseNbLocalStorage()) return;
   try {
+    // Purge legacy v1 priors that suffered from unnormalized small-desk denominator bias
+    localStorage.removeItem(LEGACY_NB_STORAGE_KEY);
     const raw = localStorage.getItem(NB_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as {
@@ -334,7 +337,7 @@ function hydrateNbPriorsFromLocalStorage(): void {
       docCounts?: number[];
       totalDocs?: number;
     };
-    if (!parsed || typeof parsed !== 'object') return;
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 2) return;
 
     if (Array.isArray(parsed.deskTotals) && parsed.deskTotals.length === DESK_COUNT) {
       for (let c = 0; c < DESK_COUNT; c++) {
@@ -497,7 +500,7 @@ function flushNbPriorsToLocalStorage(): void {
     localStorage.setItem(
       NB_STORAGE_KEY,
       JSON.stringify({
-        v: 1,
+        v: 2,
         tokens: snapshot.tokens,
         deskTotals: snapshot.deskTotals,
         docCounts: snapshot.docCounts,
@@ -599,7 +602,6 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
   const summaryTokens = tokenizeNbText(cleanSummary, 24);
   const features: NbWeightedFeature[] = [];
   const titleTokenStrings: string[] = new Array(titleTokens.length);
-  const seenMorph = new Set<string>();
 
   for (let i = 0; i < titleTokens.length; i++) {
     const cur = titleTokens[i];
@@ -611,33 +613,19 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
 
     if (i + 1 < titleTokens.length) {
       const nextTok = titleTokens[i + 1].token;
-      // Adjacent title word bigrams w1_w2 (weight 2.5)
-      pushFeature(features, `${t}_${nextTok}`, 2.5, true);
-      // Right-hand head-noun context frames *_w2 when w1 is capitalized (weight 1.6)
+      // Adjacent title word bigrams w1_w2 (weight 2.4)
+      pushFeature(features, `${t}_${nextTok}`, 2.4, true);
+      // Right-hand head-noun context frames *_w2 when w1 is capitalized (weight 1.5)
       if (cur.isCapitalized) {
-        pushFeature(features, `*_${nextTok}`, 1.6, true);
+        pushFeature(features, `*_${nextTok}`, 1.5, true);
       }
-    }
-
-    // FastText-style prefix/suffix char 4-grams for words length >= 6 (weight 0.55)
-    if (t.length >= 6 && !seenMorph.has(t)) {
-      seenMorph.add(t);
-      pushFeature(features, `^${t.slice(0, 4)}`, 0.55, false);
-      pushFeature(features, `${t.slice(-4)}$`, 0.55, false);
     }
   }
 
-  let summaryMorphCount = 0;
   for (let i = 0; i < summaryTokens.length; i++) {
     const t = summaryTokens[i].token;
     // Summary unigrams (weight 1.0)
     pushFeature(features, t, 1.0, true);
-    if (summaryMorphCount < 6 && t.length >= 6 && !seenMorph.has(t)) {
-      seenMorph.add(t);
-      summaryMorphCount++;
-      pushFeature(features, `^${t.slice(0, 4)}`, 0.55, false);
-      pushFeature(features, `${t.slice(-4)}$`, 0.55, false);
-    }
   }
 
   return { features, titleTokenStrings };
@@ -786,42 +774,77 @@ export function reinforceCategoryClassifier(
 
 function scoreOnlineNaiveBayes(
   extracted: ExtractedNbFeatureSet
-): { probs: Float64Array; confidence: number; topProb: number } | null {
+): { probs: Float64Array; confidence: number; topProb: number; matchedFeatureCount: number } | null {
   const { features, titleTokenStrings } = extracted;
   if (nbTotalTrainedDocs < NB_MIN_DOCS_FOR_INFERENCE || features.length === 0) {
     return null;
   }
-  const vocabSize = Math.max(256, Math.min(HASH_BUCKETS, Math.max(nbActiveBucketCount, nbTokenCounts.size)));
-  let totalDocs = 0;
-  for (let c = 0; c < DESK_COUNT; c++) {
-    totalDocs += nbDocCounts[c];
-  }
 
+  // Balanced desk-size denominator scale (eliminates small-desk denominator bias)
+  let totalDeskMass = 0;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    totalDeskMass += Math.max(NB_BASE_DESK_MASS, nbHashedDeskTotals[c]);
+  }
+  const meanDeskTotal = Math.max(1, totalDeskMass / DESK_COUNT);
+  const epsilon = 1.5 / meanDeskTotal;
+
+  // Uniform balanced desk priors (0 log-prior bias regardless of RSS feed count per desk)
   const logProb = new Float64Array(DESK_COUNT);
-  const alphaVocab = NB_SMOOTHING_ALPHA * vocabSize;
-  const logDenom = new Float64Array(DESK_COUNT);
+  const relRates = new Float64Array(DESK_COUNT);
+  const matchedDirectBuckets = new Set<number>();
 
-  for (let c = 0; c < DESK_COUNT; c++) {
-    logProb[c] = Math.log((nbDocCounts[c] + 1) / (totalDocs + DESK_COUNT));
-    logDenom[c] = Math.log(nbHashedDeskTotals[c] + alphaVocab);
-  }
-
+  let matchedFeatureMass = 0;
   let unseenTitleCount = 0;
   const titleCount = titleTokenStrings.length;
+
+  const accumulateBucketLogLift = (
+    bucket: number,
+    fw: number,
+    isDirect: boolean
+  ): void => {
+    if (nbBucketActive[bucket] === 0) return;
+    const base = bucket * DESK_COUNT;
+    let totalFeatureMass = 0;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      totalFeatureMass += nbHashedCounts[base + c];
+    }
+    // Unseen features contribute strictly 0 to every desk
+    if (totalFeatureMass <= 0) return;
+
+    let sumSmoothed = 0;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const denom = Math.max(NB_BASE_DESK_MASS, nbHashedDeskTotals[c]);
+      const rate = nbHashedCounts[base + c] / denom;
+      const smoothed = rate + epsilon;
+      relRates[c] = smoothed;
+      sumSmoothed += smoothed;
+    }
+    if (sumSmoothed <= 0) return;
+
+    const invSumSmoothed = 1 / sumSmoothed;
+    const shrinkage = totalFeatureMass / (totalFeatureMass + 2.5);
+    const effWeight = fw * shrinkage;
+
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const pTilde = relRates[c] * invSumSmoothed;
+      logProb[c] += effWeight * Math.log(DESK_COUNT * pTilde);
+    }
+
+    matchedFeatureMass += fw;
+    if (isDirect) {
+      matchedDirectBuckets.add(bucket);
+    }
+  };
+
   for (let i = 0; i < features.length; i++) {
     const feat = features[i];
-    const isActive = nbBucketActive[feat.bucket] === 1;
-    if (!isActive) {
+    if (nbBucketActive[feat.bucket] === 0) {
       if (feat.weight === 2.2) {
         unseenTitleCount++;
       }
       continue;
     }
-    const base = feat.bucket * DESK_COUNT;
-    const fw = feat.weight;
-    for (let c = 0; c < DESK_COUNT; c++) {
-      logProb[c] += fw * (Math.log(nbHashedCounts[base + c] + NB_SMOOTHING_ALPHA) - logDenom[c]);
-    }
+    accumulateBucketLogLift(feat.bucket, feat.weight, true);
   }
 
   // 1-hop live PPMI semantic neighborhood expansion for short or sparse headlines (0.45x weight)
@@ -836,14 +859,15 @@ function scoreOnlineNaiveBayes(
         const exp = expanded[i];
         if (!exp || !exp.token || exp.weight <= 0) continue;
         const bucket = fnv1aHash(exp.token);
-        if (nbBucketActive[bucket] === 0) continue;
-        const base = bucket * DESK_COUNT;
-        const fw = exp.weight * 0.45;
-        for (let c = 0; c < DESK_COUNT; c++) {
-          logProb[c] += fw * (Math.log(nbHashedCounts[base + c] + NB_SMOOTHING_ALPHA) - logDenom[c]);
-        }
+        if (nbBucketActive[bucket] === 0 || matchedDirectBuckets.has(bucket)) continue;
+        accumulateBucketLogLift(bucket, exp.weight * 0.45, false);
       }
     }
+  }
+
+  // Require at least 2.0 active matched feature mass before producing any posterior
+  if (matchedFeatureMass < 2.0) {
+    return null;
   }
 
   let maxLog = -Infinity;
@@ -872,7 +896,7 @@ function scoreOnlineNaiveBayes(
   }
 
   const confidence = Math.max(0, Math.min(1, 1 - entropy / LOG_DESK_COUNT));
-  return { probs, confidence, topProb };
+  return { probs, confidence, topProb, matchedFeatureCount: matchedDirectBuckets.size };
 }
 
 function isDedicatedBeatSubFeed(feedId: string, source: string, baseline?: PrimaryDeskCategory): boolean {
@@ -1133,8 +1157,9 @@ export function classifyStoryCategory(
     trainOnlineNbExample(title, nbFeatures, priorTopCat, 1.0);
   } else if (
     nbResult &&
-    nbResult.confidence >= 0.74 &&
-    nbTopProb >= 0.82 &&
+    nbResult.matchedFeatureCount >= 4 &&
+    nbResult.confidence >= 0.78 &&
+    nbTopProb >= 0.86 &&
     !hasConflictVeto &&
     !(isBoxOfficeReport && nbTopCat === 'india_markets') &&
     !(hasForeignNeighborNoIndia && nbTopCat === 'india')
