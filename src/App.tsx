@@ -50,6 +50,8 @@ import {
   initLivingBrainFromIdb,
   hydratePpmiGraphOnMain,
   mergeWorkerScoopStatsOnMain,
+  mergeWorkerArcsOnMain,
+  mergeWorkerCausalGraphOnMain,
 } from './lib/livingBrainEngine';
 import { exportNbPriorsSnapshot } from './lib/categoryClassifier';
 import type {
@@ -2035,6 +2037,8 @@ export default function App() {
           }
           hydratePpmiGraphOnMain(data.ppmiGraph);
           mergeWorkerScoopStatsOnMain(data.scoopSnapshot);
+          mergeWorkerArcsOnMain(data.narrativeArcs);
+          mergeWorkerCausalGraphOnMain(data.causalSnapshot);
           const rawRiver = hydratePatches(data.rawPatches, byId, false);
           const clusteredRiver = hydratePatches(data.clusterPatches, byId, true);
           React.startTransition(() => {

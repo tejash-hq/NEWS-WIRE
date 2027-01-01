@@ -1,5 +1,5 @@
 import { NewsCategory, NewsItem, SignalTag, UrgencyLevel } from '../types';
-import { processNewsRiver } from '../lib/storyIntelligence';
+import { extractAnchorTokens, processNewsRiver } from '../lib/storyIntelligence';
 import {
   computeTopicVelocitySpikes,
   tokenizeQuantText,
@@ -10,8 +10,14 @@ import {
   buildPpmiSemanticGraph,
   serializePpmiGraph,
   extractScoopStatsSnapshot,
+  observeNarrativeArcs,
+  extractNarrativeArcsSnapshot,
+  observeCausalLeadLagGraph,
+  extractCausalGraphSnapshot,
   type SerializedPpmiGraph,
   type PublisherScoopStat,
+  type NarrativeArcNode,
+  type CausalEdgeStat,
 } from '../lib/livingBrainEngine';
 import {
   hydrateNbPriorsSnapshot,
@@ -53,6 +59,11 @@ export interface WireIntelWorkerResponse {
   scoopSnapshot?: {
     publisherScoopStats: Record<string, PublisherScoopStat>;
     seenClusterIds: string[];
+  };
+  narrativeArcs?: NarrativeArcNode[];
+  causalSnapshot?: {
+    causalEdges: Record<string, CausalEdgeStat>;
+    observedCausalPairKeys: string[];
   };
   fallbackToSync?: boolean;
 }
@@ -106,6 +117,8 @@ self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
     }
 
     const clusteredRiver = processNewsRiver(items, watchlistKeywords, mutedSources);
+    observeNarrativeArcs(clusteredRiver, nowMs);
+    observeCausalLeadLagGraph(clusteredRiver, extractAnchorTokens);
     const graph = buildPpmiSemanticGraph(clusteredRiver, tokenizeQuantText);
     const topicSpikes = computeTopicVelocitySpikes(clusteredRiver, nowMs);
 
@@ -121,6 +134,8 @@ self.onmessage = (event: MessageEvent<WireIntelWorkerRequest>) => {
       topicSpikes,
       ppmiGraph: serializePpmiGraph(graph),
       scoopSnapshot: extractScoopStatsSnapshot(),
+      narrativeArcs: extractNarrativeArcsSnapshot(),
+      causalSnapshot: extractCausalGraphSnapshot(),
     };
     self.postMessage(response);
   } catch {

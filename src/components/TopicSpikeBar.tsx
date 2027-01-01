@@ -1,7 +1,11 @@
 import React, { useMemo } from 'react';
 import { TrendingUp, X } from 'lucide-react';
 import { TopicSpikeEntry } from '../lib/wireQuantEngine';
-import { getLatestPpmiGraph, getTopPpmiNeighborsForTerm } from '../lib/livingBrainEngine';
+import {
+  getLatestPpmiGraph,
+  getTopPpmiNeighborsForTerm,
+  predictDownstreamRipples,
+} from '../lib/livingBrainEngine';
 
 interface TopicSpikeBarProps {
   spikes: TopicSpikeEntry[];
@@ -74,11 +78,16 @@ export const TopicSpikeBar: React.FC<TopicSpikeBarProps> = ({
         typeof spike.hawkesIntensity === 'number'
           ? ` · Hawkes λ=${spike.hawkesIntensity.toFixed(1)} (${(spike.momentum || 'active').toUpperCase()})`
           : '';
+      const ripples = predictDownstreamRipples(spike.normalizedKey, 2);
       const baseTitle = `${spike.term}: ${spike.activeMentions} dispatches across ${spike.distinctPublishers} wires (+${spike.zScore.toFixed(1)}σ vs 12h EWMA baseline, ${spike.multiplier.toFixed(1)}x velocity)${hawkesTitlePart}`;
-      const tooltipTitle =
+      const withNeighbors =
         neighbors.length > 0
           ? `${baseTitle} · Co-moving on wire: ${neighbors.join(', ')}`
           : baseTitle;
+      const tooltipTitle =
+        ripples.length > 0
+          ? `${withNeighbors} · Ripple watch: ${ripples.map((r) => r.targetTerm).join(', ')}`
+          : withNeighbors;
 
       return {
         spike,

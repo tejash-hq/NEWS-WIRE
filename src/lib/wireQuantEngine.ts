@@ -9,6 +9,7 @@ import {
   buildPpmiSemanticGraph,
   expandTokensViaPpmi,
   getPublisherBayesianScoopScore,
+  findNarrativeArcForStory,
   type PpmiGraph,
 } from './livingBrainEngine.js';
 import { reinforceCategoryClassifier } from './categoryClassifier.js';
@@ -1516,6 +1517,13 @@ export function rankRiverByPriority(
     });
     const linUcb = scoreStoryWithLinUCB(banditFeatures);
     const scoopBonus = scoopInfo.isProvenFirstMover ? 0.85 : (scoopInfo.score - 0.333) * 1.1;
+    const arc = findNarrativeArcForStory(item);
+    const hasArcBonus = Boolean(
+      arc &&
+        (arc.phase === 'OFFICIAL_ACTION' ||
+          arc.phase === 'CONTESTED' ||
+          arc.daySpanCount >= 2)
+    );
 
     const rawScore =
       (1.0 +
@@ -1526,6 +1534,7 @@ export function rankRiverByPriority(
         bm25Boost +
         semanticBoost +
         scoopBonus +
+        (hasArcBonus ? 0.65 : 0) +
         linUcb.total * 0.55) *
       (0.22 + 0.78 * decay);
 
@@ -1540,6 +1549,9 @@ export function rankRiverByPriority(
     if (item.urgency === 'flash') reasons.push('FLASH');
     if (hasWatchlist) reasons.push('WATCHLIST');
     if (signalCount > 0) reasons.push(item.signalTags![0]);
+    if (reasons.length < 2 && hasArcBonus && arc) {
+      reasons.push(`ARC D${arc.daySpanCount}`);
+    }
     if (reasons.length < 2 && linUcb.exploreUcb >= 0.14 && banditFeatures[8] >= 0.9) {
       reasons.push('NOVEL');
     }

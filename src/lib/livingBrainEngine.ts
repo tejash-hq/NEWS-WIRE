@@ -33,10 +33,82 @@ const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const ORIGIN_WINDOW_MS = 90 * 1000;
 const FOLLOW_UP_MIN_DELAY_MS = 10 * 60 * 1000;
 
+export type SaoActionClass =
+  | 'tighten_sanction'
+  | 'approve_ease'
+  | 'judicial_relief'
+  | 'acquire_invest'
+  | 'appoint_lead'
+  | 'surge_beat'
+  | 'slump_miss'
+  | 'denial_reversal'
+  | 'neutral_report';
+
+export interface SaoEventTuple {
+  actor: string;
+  actionVerb: string;
+  actionClass: SaoActionClass;
+  polarity: -1 | 0 | 1;
+  target: string;
+  isPassive: boolean;
+}
+
+export type NarrativeArcPhase =
+  | 'EMERGING'
+  | 'ESCALATING'
+  | 'CONTESTED'
+  | 'OFFICIAL_ACTION'
+  | 'RESOLVED';
+
+export interface NarrativeArcNode {
+  arcId: string;
+  simHashHi: number; // uint32
+  simHashLo: number; // uint32
+  coreAnchors: string[]; // top 5 canonical anchors
+  headlineLabel: string;
+  category: string;
+  phase: NarrativeArcPhase;
+  firstSeenMs: number;
+  lastUpdatedMs: number;
+  daySpanCount: number; // distinct IST calendar days observed
+  totalClustersLinked: number;
+  peakWireVelocity: number;
+  lastPolarity: -1 | 0 | 1;
+  seenClusterIds: string[]; // capped to last 12 cluster IDs
+}
+
+export interface LivingBrainDriftState {
+  ewmaResidual: number;
+  phCumSum: number;
+  phMinSum: number;
+  plasticityMultiplier: number;
+  prevDeskDist?: number[];
+}
+
+export interface CausalEdgeStat {
+  forwardHits: number;
+  reverseHits: number;
+  lastObservedMs: number;
+}
+
+export interface CausalRipplePrediction {
+  targetTerm: string;
+  directionScore: number;
+  lagLeadRatio: number;
+}
+
+export interface ClusterConsensusReport {
+  consensusFigures: string[];
+  outlierDispatches: { source: string; figure: string; consensusFigure: string }[];
+  stanceAgreement: 'unanimous' | 'majority' | 'contested';
+  summaryNote: string;
+}
+
 export interface PublisherScoopStat {
   scoops: number;
   followUps: number;
   clusterAppearances: number;
+  soloUnverifiedCount?: number;
 }
 
 export interface PersistedLivingBrainState {
@@ -49,6 +121,10 @@ export interface PersistedLivingBrainState {
   seenStorySignatures: string[];
   publisherScoopStats: Record<string, PublisherScoopStat>;
   seenClusterIds: string[];
+  narrativeArcs?: NarrativeArcNode[];
+  driftState?: LivingBrainDriftState;
+  causalEdges?: Record<string, CausalEdgeStat>;
+  observedCausalPairKeys?: string[];
   updatedAt: number;
 }
 
@@ -105,6 +181,30 @@ function createDefaultInteractionWeights(): number[] {
   return new Array<number>(INTERACTION_DIM).fill(0);
 }
 
+const MAX_NARRATIVE_ARCS = 300;
+const ARC_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_ARC_CLUSTER_IDS = 12;
+const ARC_DESK_ORDER = [
+  'india_markets',
+  'global_business',
+  'india',
+  'world',
+  'tech',
+  'politics',
+  'science',
+  'sports',
+  'entertainment',
+] as const;
+
+function createDefaultDriftState(): LivingBrainDriftState {
+  return {
+    ewmaResidual: 0.3,
+    phCumSum: 0,
+    phMinSum: 0,
+    plasticityMultiplier: 1.0,
+  };
+}
+
 function createDefaultState(): PersistedLivingBrainState {
   return {
     weights: [...PRIOR_WEIGHTS],
@@ -116,6 +216,10 @@ function createDefaultState(): PersistedLivingBrainState {
     seenStorySignatures: [],
     publisherScoopStats: {},
     seenClusterIds: [],
+    narrativeArcs: [],
+    driftState: createDefaultDriftState(),
+    causalEdges: {},
+    observedCausalPairKeys: [],
     updatedAt: Date.now(),
   };
 }
@@ -123,6 +227,16 @@ function createDefaultState(): PersistedLivingBrainState {
 let brainState: PersistedLivingBrainState = createDefaultState();
 let seenSignatureTokenSets: Set<string>[] = [];
 let seenClusterIdSet: Set<string> = new Set();
+let observedCausalPairSet: Set<string> = new Set();
+const seenSoloItemIdSet: Set<string> = new Set();
+const MAX_SEEN_SOLO_IDS = 1200;
+const MAX_CAUSAL_EDGES = 320;
+const MAX_OBSERVED_CAUSAL_PAIRS = 600;
+const CAUSAL_MIN_LAG_MS = 15 * 60_000;
+const CAUSAL_MAX_LAG_MS = 180 * 60_000;
+const CAUSAL_LOOKBACK_MS = 12 * 60 * 60_000;
+const CAUSAL_HALF_SCALE_MS = 90 * 60_000;
+const CAUSAL_PAIR_DECAY = 0.994;
 let latestPpmiGraph: PpmiGraph | null = null;
 let hydratePromise: Promise<void> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -355,6 +469,10 @@ function sanitizePersistedState(raw: unknown): PersistedLivingBrainState {
           scoops: Math.max(0, v.scoops),
           followUps: Math.max(0, v.followUps),
           clusterAppearances: Math.max(0, v.clusterAppearances),
+          soloUnverifiedCount:
+            typeof v.soloUnverifiedCount === 'number' && Number.isFinite(v.soloUnverifiedCount)
+              ? Math.max(0, v.soloUnverifiedCount)
+              : 0,
         };
       }
     }
@@ -364,6 +482,123 @@ function sanitizePersistedState(raw: unknown): PersistedLivingBrainState {
     ? parsed.seenClusterIds
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
         .slice(-MAX_SEEN_CLUSTER_IDS)
+    : [];
+
+  const nowMs = Date.now();
+  const narrativeArcs: NarrativeArcNode[] = [];
+  if (Array.isArray(parsed.narrativeArcs)) {
+    for (let i = 0; i < parsed.narrativeArcs.length; i++) {
+      const node = parsed.narrativeArcs[i];
+      if (!node || typeof node !== 'object' || typeof node.arcId !== 'string' || !node.arcId) {
+        continue;
+      }
+      const lastUpdatedMs =
+        typeof node.lastUpdatedMs === 'number' && Number.isFinite(node.lastUpdatedMs)
+          ? node.lastUpdatedMs
+          : nowMs;
+      if (nowMs - lastUpdatedMs > ARC_RETENTION_MS) continue;
+      const validPhase: NarrativeArcPhase =
+        node.phase === 'ESCALATING' ||
+        node.phase === 'CONTESTED' ||
+        node.phase === 'OFFICIAL_ACTION' ||
+        node.phase === 'RESOLVED'
+          ? node.phase
+          : 'EMERGING';
+      const lastPolarity: -1 | 0 | 1 =
+        node.lastPolarity === -1 || node.lastPolarity === 1 ? node.lastPolarity : 0;
+      narrativeArcs.push({
+        arcId: node.arcId,
+        simHashHi: typeof node.simHashHi === 'number' ? node.simHashHi >>> 0 : 0,
+        simHashLo: typeof node.simHashLo === 'number' ? node.simHashLo >>> 0 : 0,
+        coreAnchors: Array.isArray(node.coreAnchors)
+          ? node.coreAnchors.filter((a): a is string => typeof a === 'string' && a.length > 0).slice(0, 5)
+          : [],
+        headlineLabel: typeof node.headlineLabel === 'string' ? node.headlineLabel : '',
+        category: typeof node.category === 'string' ? node.category : 'india',
+        phase: validPhase,
+        firstSeenMs:
+          typeof node.firstSeenMs === 'number' && Number.isFinite(node.firstSeenMs)
+            ? node.firstSeenMs
+            : lastUpdatedMs,
+        lastUpdatedMs,
+        daySpanCount:
+          typeof node.daySpanCount === 'number' && Number.isFinite(node.daySpanCount)
+            ? Math.max(1, Math.floor(node.daySpanCount))
+            : 1,
+        totalClustersLinked:
+          typeof node.totalClustersLinked === 'number' && Number.isFinite(node.totalClustersLinked)
+            ? Math.max(1, Math.floor(node.totalClustersLinked))
+            : 1,
+        peakWireVelocity:
+          typeof node.peakWireVelocity === 'number' && Number.isFinite(node.peakWireVelocity)
+            ? Math.max(1, Math.floor(node.peakWireVelocity))
+            : 1,
+        lastPolarity,
+        seenClusterIds: Array.isArray(node.seenClusterIds)
+          ? node.seenClusterIds
+              .filter((id): id is string => typeof id === 'string' && id.length > 0)
+              .slice(-MAX_ARC_CLUSTER_IDS)
+          : [],
+      });
+    }
+    narrativeArcs.sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs);
+    if (narrativeArcs.length > MAX_NARRATIVE_ARCS) {
+      narrativeArcs.length = MAX_NARRATIVE_ARCS;
+    }
+  }
+
+  let driftState = createDefaultDriftState();
+  if (parsed.driftState && typeof parsed.driftState === 'object') {
+    const d = parsed.driftState;
+    driftState = {
+      ewmaResidual:
+        typeof d.ewmaResidual === 'number' && Number.isFinite(d.ewmaResidual)
+          ? clamp(d.ewmaResidual, 0, 2.0)
+          : 0.3,
+      phCumSum:
+        typeof d.phCumSum === 'number' && Number.isFinite(d.phCumSum) ? d.phCumSum : 0,
+      phMinSum:
+        typeof d.phMinSum === 'number' && Number.isFinite(d.phMinSum) ? d.phMinSum : 0,
+      plasticityMultiplier:
+        typeof d.plasticityMultiplier === 'number' && Number.isFinite(d.plasticityMultiplier)
+          ? clamp(d.plasticityMultiplier, 1.0, 3.0)
+          : 1.0,
+      prevDeskDist:
+        Array.isArray(d.prevDeskDist) && d.prevDeskDist.length === ARC_DESK_ORDER.length
+          ? d.prevDeskDist.map((v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 1e-4))
+          : undefined,
+    };
+  }
+
+  const causalEdges: Record<string, CausalEdgeStat> = {};
+  if (parsed.causalEdges && typeof parsed.causalEdges === 'object') {
+    for (const [k, v] of Object.entries(parsed.causalEdges)) {
+      if (!k || !k.includes('>') || !v || typeof v !== 'object') continue;
+      const fwd =
+        typeof v.forwardHits === 'number' && Number.isFinite(v.forwardHits)
+          ? Math.max(0, v.forwardHits)
+          : 0;
+      const rev =
+        typeof v.reverseHits === 'number' && Number.isFinite(v.reverseHits)
+          ? Math.max(0, v.reverseHits)
+          : 0;
+      if (fwd <= 0 && rev <= 0) continue;
+      causalEdges[k] = {
+        forwardHits: fwd,
+        reverseHits: rev,
+        lastObservedMs:
+          typeof v.lastObservedMs === 'number' && Number.isFinite(v.lastObservedMs)
+            ? v.lastObservedMs
+            : nowMs,
+      };
+    }
+    pruneCausalEdgesInPlace(causalEdges);
+  }
+
+  const observedCausalPairKeys = Array.isArray(parsed.observedCausalPairKeys)
+    ? parsed.observedCausalPairKeys
+        .filter((k): k is string => typeof k === 'string' && k.length > 0)
+        .slice(-MAX_OBSERVED_CAUSAL_PAIRS)
     : [];
 
   return {
@@ -376,13 +611,103 @@ function sanitizePersistedState(raw: unknown): PersistedLivingBrainState {
     seenStorySignatures,
     publisherScoopStats,
     seenClusterIds,
-    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    narrativeArcs,
+    driftState,
+    causalEdges,
+    observedCausalPairKeys,
+    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : nowMs,
   };
+}
+
+function mergeArcNodeLists(
+  existingList: NarrativeArcNode[],
+  incomingList: NarrativeArcNode[],
+  nowMs = Date.now()
+): { merged: NarrativeArcNode[]; mutated: boolean } {
+  let mutated = false;
+  const byId = new Map<string, NarrativeArcNode>();
+
+  for (let i = 0; i < existingList.length; i++) {
+    const node = existingList[i];
+    if (!node || nowMs - node.lastUpdatedMs > ARC_RETENTION_MS) {
+      mutated = true;
+      continue;
+    }
+    byId.set(node.arcId, {
+      ...node,
+      coreAnchors: [...node.coreAnchors],
+      seenClusterIds: [...node.seenClusterIds],
+    });
+  }
+
+  for (let i = 0; i < incomingList.length; i++) {
+    const inc = incomingList[i];
+    if (!inc || !inc.arcId || nowMs - inc.lastUpdatedMs > ARC_RETENTION_MS) continue;
+    const prev = byId.get(inc.arcId);
+    if (!prev) {
+      byId.set(inc.arcId, {
+        ...inc,
+        coreAnchors: inc.coreAnchors.slice(0, 5),
+        seenClusterIds: inc.seenClusterIds.slice(-MAX_ARC_CLUSTER_IDS),
+      });
+      mutated = true;
+      continue;
+    }
+
+    const clusterUnion = new Set<string>([...prev.seenClusterIds, ...inc.seenClusterIds]);
+    const nextSeenClusters = Array.from(clusterUnion).slice(-MAX_ARC_CLUSTER_IDS);
+    const newer = inc.lastUpdatedMs >= prev.lastUpdatedMs ? inc : prev;
+    const older = inc.lastUpdatedMs >= prev.lastUpdatedMs ? prev : inc;
+    const nextDaySpan = Math.max(prev.daySpanCount, inc.daySpanCount);
+    const nextTotalLinked = Math.max(prev.totalClustersLinked, inc.totalClustersLinked);
+    const nextPeakVel = Math.max(prev.peakWireVelocity, inc.peakWireVelocity);
+    const nextFirstSeen = Math.min(prev.firstSeenMs, inc.firstSeenMs);
+
+    if (
+      inc.lastUpdatedMs > prev.lastUpdatedMs ||
+      nextSeenClusters.length !== prev.seenClusterIds.length ||
+      nextDaySpan !== prev.daySpanCount ||
+      nextTotalLinked !== prev.totalClustersLinked ||
+      nextPeakVel !== prev.peakWireVelocity ||
+      newer.phase !== prev.phase
+    ) {
+      byId.set(inc.arcId, {
+        arcId: prev.arcId,
+        simHashHi: newer.simHashHi,
+        simHashLo: newer.simHashLo,
+        coreAnchors: newer.coreAnchors.length > 0 ? newer.coreAnchors.slice(0, 5) : older.coreAnchors.slice(0, 5),
+        headlineLabel: newer.headlineLabel || older.headlineLabel,
+        category: newer.category || older.category,
+        phase: newer.phase,
+        firstSeenMs: nextFirstSeen,
+        lastUpdatedMs: newer.lastUpdatedMs,
+        daySpanCount: nextDaySpan,
+        totalClustersLinked: nextTotalLinked,
+        peakWireVelocity: nextPeakVel,
+        lastPolarity: newer.lastPolarity,
+        seenClusterIds: nextSeenClusters,
+      });
+      mutated = true;
+    }
+  }
+
+  const merged = Array.from(byId.values()).sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs);
+  if (merged.length > MAX_NARRATIVE_ARCS) {
+    merged.length = MAX_NARRATIVE_ARCS;
+    mutated = true;
+  }
+  return { merged, mutated };
 }
 
 function mergeHydratedState(loaded: PersistedLivingBrainState): void {
   // If no local mutations occurred before hydration finished, adopt loaded directly
-  if (!isDirty && brainState.step === 0 && Object.keys(brainState.publisherScoopStats).length === 0) {
+  if (
+    !isDirty &&
+    brainState.step === 0 &&
+    Object.keys(brainState.publisherScoopStats).length === 0 &&
+    (!brainState.narrativeArcs || brainState.narrativeArcs.length === 0) &&
+    (!brainState.causalEdges || Object.keys(brainState.causalEdges).length === 0)
+  ) {
     brainState = loaded;
   } else {
     // Merge publisher stats & signatures so early worker/main events are preserved
@@ -394,6 +719,10 @@ function mergeHydratedState(loaded: PersistedLivingBrainState): void {
         existing.scoops = Math.max(existing.scoops, stat.scoops);
         existing.followUps = Math.max(existing.followUps, stat.followUps);
         existing.clusterAppearances = Math.max(existing.clusterAppearances, stat.clusterAppearances);
+        existing.soloUnverifiedCount = Math.max(
+          existing.soloUnverifiedCount || 0,
+          stat.soloUnverifiedCount || 0
+        );
       }
     }
     if (loaded.step > brainState.step) {
@@ -409,6 +738,14 @@ function mergeHydratedState(loaded: PersistedLivingBrainState): void {
           ? [...loaded.interactionWeights]
           : createDefaultInteractionWeights();
       brainState.step = loaded.step;
+      if (loaded.driftState) {
+        brainState.driftState = {
+          ...loaded.driftState,
+          prevDeskDist: loaded.driftState.prevDeskDist
+            ? [...loaded.driftState.prevDeskDist]
+            : undefined,
+        };
+      }
     }
     for (const [k, v] of Object.entries(loaded.sessionCategoryMatrix)) {
       if (!(k in brainState.sessionCategoryMatrix)) {
@@ -420,9 +757,27 @@ function mergeHydratedState(loaded: PersistedLivingBrainState): void {
 
     const clusterUnion = new Set<string>([...loaded.seenClusterIds, ...brainState.seenClusterIds]);
     brainState.seenClusterIds = Array.from(clusterUnion).slice(-MAX_SEEN_CLUSTER_IDS);
+
+    const { merged } = mergeArcNodeLists(
+      brainState.narrativeArcs || [],
+      loaded.narrativeArcs || []
+    );
+    brainState.narrativeArcs = merged;
+
+    const currentEdges = ensureCausalEdges();
+    if (loaded.causalEdges) {
+      mergeCausalEdgeRecords(currentEdges, loaded.causalEdges);
+      pruneCausalEdgesInPlace(currentEdges);
+    }
+    const pairUnion = new Set<string>([
+      ...(loaded.observedCausalPairKeys || []),
+      ...(brainState.observedCausalPairKeys || []),
+    ]);
+    brainState.observedCausalPairKeys = Array.from(pairUnion).slice(-MAX_OBSERVED_CAUSAL_PAIRS);
   }
 
   seenClusterIdSet = new Set(brainState.seenClusterIds);
+  observedCausalPairSet = new Set(brainState.observedCausalPairKeys || []);
   rebuildSignatureTokenSets();
 }
 
@@ -487,6 +842,10 @@ async function flushBrainStateToIdb(): Promise<void> {
       seenStorySignatures: [...brainState.seenStorySignatures],
       publisherScoopStats: { ...brainState.publisherScoopStats },
       seenClusterIds: [...brainState.seenClusterIds],
+      narrativeArcs: extractNarrativeArcsSnapshot(),
+      driftState: ensureDriftStateCopy(),
+      causalEdges: extractCausalGraphSnapshot().causalEdges,
+      observedCausalPairKeys: extractCausalGraphSnapshot().observedCausalPairKeys,
       updatedAt: brainState.updatedAt,
     };
     db = await openBrainDatabase();
@@ -672,9 +1031,26 @@ export function trainBanditOnline(
   const predictedExploit = scoreStoryWithLinUCB(features).exploit;
   const err = clamp(reward - predictedExploit, -2.0, 2.0);
 
+  // Page-Hinkley concept-drift & self-calibrating plasticity update
+  const drift = ensureDriftState();
+  const absErr = Math.abs(reward - predictedExploit);
+  drift.ewmaResidual = 0.94 * drift.ewmaResidual + 0.06 * absErr;
+  drift.phCumSum += absErr - drift.ewmaResidual - 0.035;
+  drift.phMinSum = Math.min(drift.phMinSum, drift.phCumSum);
+  if (drift.phCumSum - drift.phMinSum > 0.85) {
+    drift.plasticityMultiplier = Math.min(3.0, drift.plasticityMultiplier + 0.85);
+    drift.phCumSum = 0;
+    drift.phMinSum = 0;
+  } else {
+    drift.plasticityMultiplier = Math.max(1.0, drift.plasticityMultiplier * 0.94);
+  }
+
+  const m = clamp(drift.plasticityMultiplier, 1.0, 3.0);
+  const effectiveGamma = clamp(1 - (1 - FORGETTING_GAMMA) * m, 0.978, 0.996);
+
   // Discounted covariance inflation with symmetric diagonal capping
   const covInv = ensureCovInv();
-  const invGamma = 1 / FORGETTING_GAMMA;
+  const invGamma = 1 / effectiveGamma;
   for (let i = 0; i < COV_SIZE; i++) {
     covInv[i] *= invGamma;
   }
@@ -722,16 +1098,17 @@ export function trainBanditOnline(
     }
   }
 
-  const lr = 0.045 / Math.sqrt(1 + brainState.step * 0.01);
+  const effectiveLr =
+    (0.045 / Math.sqrt(1 + brainState.step * 0.008)) * Math.min(2.4, m);
   for (let i = 0; i < FEATURE_DIM; i++) {
     const f = features[i];
     const prior = PRIOR_WEIGHTS[i];
     const w = brainState.weights[i] ?? prior;
     const grad = err * f - L2_REG * (w - prior);
-    brainState.weights[i] = clamp(w + lr * grad, -1.5, 2.5);
+    brainState.weights[i] = clamp(w + effectiveLr * grad, -1.5, 2.5);
     brainState.counts[i] = Math.max(
       1,
-      (brainState.counts[i] ?? INITIAL_COUNT) * FORGETTING_GAMMA + f * f
+      (brainState.counts[i] ?? INITIAL_COUNT) * effectiveGamma + f * f
     );
   }
 
@@ -739,7 +1116,7 @@ export function trainBanditOnline(
   for (let k = 0; k < INTERACTION_DIM; k++) {
     const wIx = ixWeights[k] ?? 0;
     const gradIx = err * ix[k] - INTERACTION_L2 * wIx;
-    ixWeights[k] = clamp(wIx + lr * 0.7 * gradIx, -1.2, 1.8);
+    ixWeights[k] = clamp(wIx + effectiveLr * 0.7 * gradIx, -1.2, 1.8);
   }
 
   if (item.category && item.category !== 'all') {
@@ -982,9 +1359,13 @@ function prunePublisherScoopStats(): void {
   brainState.publisherScoopStats = nextStats;
 }
 
+const SOLO_UNVERIFIED_AGE_MS = 45 * 60 * 1000;
+const SOLO_UNVERIFIED_WEIGHT = 0.15;
+
 /**
  * Observes corroborated multi-wire clusters (>= 3 distinct canonical publishers)
- * to credit T+0m first-movers with scoops and >10m laggards with follow-ups.
+ * to credit T+0m first-movers with scoops and >10m laggards with follow-ups,
+ * while gently tracking aged (>45m) uncorroborated single-source dispatches.
  */
 export function observeClustersForScoopLedger(
   clusteredItems: NewsItem[],
@@ -992,14 +1373,26 @@ export function observeClustersForScoopLedger(
 ): void {
   if (!clusteredItems || clusteredItems.length === 0) return;
 
+  const nowMs = Date.now();
   let mutated = false;
   const newlyScored: NewsItem[] = [];
+  const newlySoloAged: NewsItem[] = [];
 
   for (let i = 0; i < clusteredItems.length; i++) {
     const master = clusteredItems[i];
     const altSources = master.clusteredSources;
-    if (!altSources || altSources.length < 2) continue;
     if (seenClusterIdSet.has(master.id)) continue;
+
+    if (!altSources || altSources.length === 0) {
+      if (seenSoloItemIdSet.has(master.id)) continue;
+      const masterTs = Date.parse(master.publishedAt || '');
+      if (Number.isFinite(masterTs) && masterTs > 0 && nowMs - masterTs > SOLO_UNVERIFIED_AGE_MS) {
+        newlySoloAged.push(master);
+      }
+      continue;
+    }
+
+    if (altSources.length < 2) continue;
 
     // Collect earliest timestamp per distinct canonical publisher
     const earliestByPub = new Map<string, number>();
@@ -1025,13 +1418,23 @@ export function observeClustersForScoopLedger(
     }
   }
 
-  if (newlyScored.length === 0) return;
+  if (newlyScored.length === 0 && newlySoloAged.length === 0) return;
 
-  // Gently decay existing ledger counts once per newly observed batch
-  for (const stat of Object.values(brainState.publisherScoopStats)) {
-    stat.scoops *= SCOOP_BATCH_DECAY;
-    stat.followUps *= SCOOP_BATCH_DECAY;
-    stat.clusterAppearances *= SCOOP_BATCH_DECAY;
+  // Gently decay corroborated ledger counts only when new corroborated clusters arrive
+  if (newlyScored.length > 0) {
+    for (const stat of Object.values(brainState.publisherScoopStats)) {
+      stat.scoops *= SCOOP_BATCH_DECAY;
+      stat.followUps *= SCOOP_BATCH_DECAY;
+      stat.clusterAppearances *= SCOOP_BATCH_DECAY;
+    }
+  }
+
+  if (newlySoloAged.length > 0) {
+    for (const stat of Object.values(brainState.publisherScoopStats)) {
+      if (stat.soloUnverifiedCount) {
+        stat.soloUnverifiedCount *= SCOOP_BATCH_DECAY;
+      }
+    }
   }
 
   for (let i = 0; i < newlyScored.length; i++) {
@@ -1063,7 +1466,7 @@ export function observeClustersForScoopLedger(
       const [pubKey, pubTs] = sorted[p];
       let stat = brainState.publisherScoopStats[pubKey];
       if (!stat) {
-        stat = { scoops: 0, followUps: 0, clusterAppearances: 0 };
+        stat = { scoops: 0, followUps: 0, clusterAppearances: 0, soloUnverifiedCount: 0 };
         brainState.publisherScoopStats[pubKey] = stat;
       }
       stat.clusterAppearances += 1;
@@ -1084,6 +1487,24 @@ export function observeClustersForScoopLedger(
     mutated = true;
   }
 
+  for (let i = 0; i < newlySoloAged.length; i++) {
+    const master = newlySoloAged[i];
+    const pubKey = resolveCanonicalKey(master.source, canonicalKeyFn);
+    let stat = brainState.publisherScoopStats[pubKey];
+    if (!stat) {
+      stat = { scoops: 0, followUps: 0, clusterAppearances: 0, soloUnverifiedCount: 0 };
+      brainState.publisherScoopStats[pubKey] = stat;
+    }
+    stat.soloUnverifiedCount = (stat.soloUnverifiedCount || 0) + SOLO_UNVERIFIED_WEIGHT;
+
+    seenSoloItemIdSet.add(master.id);
+    if (seenSoloItemIdSet.size > MAX_SEEN_SOLO_IDS) {
+      const oldest = seenSoloItemIdSet.values().next().value;
+      if (oldest !== undefined) seenSoloItemIdSet.delete(oldest);
+    }
+    mutated = true;
+  }
+
   if (mutated) {
     prunePublisherScoopStats();
     scheduleBrainSave();
@@ -1100,6 +1521,7 @@ export function extractScoopStatsSnapshot(): {
       scoops: stat.scoops,
       followUps: stat.followUps,
       clusterAppearances: stat.clusterAppearances,
+      soloUnverifiedCount: stat.soloUnverifiedCount || 0,
     };
   }
   return {
@@ -1125,26 +1547,34 @@ export function mergeWorkerScoopStatsOnMain(snapshot?: {
       ) {
         continue;
       }
+      const incomingSolo =
+        typeof incoming.soloUnverifiedCount === 'number' && Number.isFinite(incoming.soloUnverifiedCount)
+          ? Math.max(0, incoming.soloUnverifiedCount)
+          : 0;
       const existing = brainState.publisherScoopStats[pubKey];
       if (!existing) {
         brainState.publisherScoopStats[pubKey] = {
           scoops: Math.max(0, incoming.scoops),
           followUps: Math.max(0, incoming.followUps),
           clusterAppearances: Math.max(0, incoming.clusterAppearances),
+          soloUnverifiedCount: incomingSolo,
         };
         statsChanged = true;
       } else {
         const nextScoops = Math.max(existing.scoops, incoming.scoops);
         const nextFollowUps = Math.max(existing.followUps, incoming.followUps);
         const nextAppearances = Math.max(existing.clusterAppearances, incoming.clusterAppearances);
+        const nextSolo = Math.max(existing.soloUnverifiedCount || 0, incomingSolo);
         if (
           nextScoops !== existing.scoops ||
           nextFollowUps !== existing.followUps ||
-          nextAppearances !== existing.clusterAppearances
+          nextAppearances !== existing.clusterAppearances ||
+          nextSolo !== (existing.soloUnverifiedCount || 0)
         ) {
           existing.scoops = nextScoops;
           existing.followUps = nextFollowUps;
           existing.clusterAppearances = nextAppearances;
+          existing.soloUnverifiedCount = nextSolo;
           statsChanged = true;
         }
       }
@@ -1195,6 +1625,26 @@ export function getPublisherBayesianScoopScore(
     score,
     isProvenFirstMover: stat.scoops >= 3 && score >= 0.48,
   };
+}
+
+/**
+ * Returns a bounded autonomous credibility multiplier in [0.25, 1.0] combining
+ * Bayesian corroboration rate with first-mover scoop precision.
+ */
+export function getPublisherAutonomousTrustScore(
+  sourceName: string,
+  canonicalKeyFn?: (source: string) => string
+): number {
+  const pubKey = resolveCanonicalKey(sourceName, canonicalKeyFn);
+  const stat = brainState.publisherScoopStats[pubKey];
+  const clusterAppearances = stat ? Math.max(0, stat.clusterAppearances) : 0;
+  const soloUnverifiedCount = stat ? Math.max(0, stat.soloUnverifiedCount || 0) : 0;
+  const corroborationRate =
+    (clusterAppearances + 3) / (clusterAppearances + soloUnverifiedCount * 0.35 + 5);
+  const scoopScore = stat
+    ? (stat.scoops + 2.0) / (stat.scoops + stat.followUps + 6.0)
+    : 2.0 / 6.0;
+  return clamp(corroborationRate * (0.9 + 0.25 * scoopScore), 0.25, 1.0);
 }
 
 // --- Phase 9B: Information-Gain Delta Analyzer, Negation-Aware Regime Sensor & PPMI Spike Context ---
@@ -1326,6 +1776,7 @@ export function computeTimelineInformationGain(
   const seenFiguresNorm = new Set<string>();
   let originHasReversalCue = false;
   let originPolarity: 'bullish' | 'bearish' | 'neutral' = 'neutral';
+  let originSao: SaoEventTuple | null = null;
 
   for (let idx = 0; idx < orderedEntries.length; idx++) {
     const entry = orderedEntries[idx];
@@ -1336,6 +1787,7 @@ export function computeTimelineInformationGain(
     if (idx === 0) {
       originHasReversalCue = TIMELINE_REVERSAL_CUE_REGEX.test(title);
       originPolarity = detectTimelinePolarity(title);
+      originSao = extractSaoEventTuple(title);
       const originTitleToks = extractHeadlineDeltaTokens(title);
       const originSummaryToks = extractHeadlineDeltaTokens(summary);
       for (let t = 0; t < originTitleToks.length; t++) {
@@ -1443,7 +1895,10 @@ export function computeTimelineInformationGain(
 
     const entryHasReversalCue = TIMELINE_REVERSAL_CUE_REGEX.test(title);
     const entryPolarity = detectTimelinePolarity(title);
+    const entrySao = extractSaoEventTuple(title);
+    const isRoleOrderReversal = isSaoRoleOrderReversal(originSao, entrySao);
     const isReversal =
+      isRoleOrderReversal ||
       (entryHasReversalCue && !originHasReversalCue) ||
       (originPolarity !== 'neutral' &&
         entryPolarity !== 'neutral' &&
@@ -1455,7 +1910,7 @@ export function computeTimelineInformationGain(
         newFigures,
         novelTerms,
         noveltyRatio,
-        badgeLabel: 'REVERSAL / CLARIFICATION',
+        badgeLabel: isRoleOrderReversal ? 'ROLE / ORDER REVERSAL' : 'REVERSAL / CLARIFICATION',
       });
     } else if (newFigures.length > 0) {
       results.set(entry.id, {
@@ -1900,5 +2355,1373 @@ export function getTopPpmiNeighborsForTerm(rawTerm: string, limit = 3): string[]
     out.push(display);
   }
   return out;
+}
+
+// ============================================================================
+// Phase 10A: SAO Event-Tuple Parser, 7-Day SimHash Narrative Arcs & Drift Sensor
+// ============================================================================
+
+function ensureDriftState(): LivingBrainDriftState {
+  if (!brainState.driftState || typeof brainState.driftState !== 'object') {
+    brainState.driftState = createDefaultDriftState();
+  }
+  return brainState.driftState;
+}
+
+function ensureDriftStateCopy(): LivingBrainDriftState {
+  const d = ensureDriftState();
+  return {
+    ewmaResidual: d.ewmaResidual,
+    phCumSum: d.phCumSum,
+    phMinSum: d.phMinSum,
+    plasticityMultiplier: d.plasticityMultiplier,
+    prevDeskDist: d.prevDeskDist ? [...d.prevDeskDist] : undefined,
+  };
+}
+
+export function getLivingBrainDriftState(): Readonly<LivingBrainDriftState> {
+  return ensureDriftStateCopy();
+}
+
+const SAO_PREFIX_STRIP_REGEX =
+  /^(?:breaking|update|updates|exclusive|just in|flash|alert|watch|live|report|reports|analysis|explainer)\s*[:\-–—]\s*/i;
+
+const SAO_VERB_LOOKUP = new Map<string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }>([
+  // tighten_sanction (-1)
+  ...['bar', 'bars', 'barred', 'barring', 'ban', 'bans', 'banned', 'banning', 'fine', 'fines', 'fined', 'penalize', 'penalizes', 'penalized', 'penalise', 'penalises', 'penalised', 'slap', 'slaps', 'slapped', 'probe', 'probes', 'probed', 'raid', 'raids', 'raided', 'attach', 'attaches', 'attached', 'freeze', 'freezes', 'froze', 'frozen', 'hike', 'hikes', 'hiked', 'tighten', 'tightens', 'tightened', 'block', 'blocks', 'blocked', 'reject', 'rejects', 'rejected', 'dismiss', 'dismisses', 'dismissed', 'arrest', 'arrests', 'arrested', 'indict', 'indicts', 'indicted', 'sanction', 'sanctions', 'sanctioned'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'tighten_sanction', polarity: -1 }]
+  ),
+  // approve_ease (+1)
+  ...['approve', 'approves', 'approved', 'clear', 'clears', 'cleared', 'nod', 'nods', 'nodded', 'cut', 'cuts', 'slash', 'slashes', 'slashed', 'ease', 'eases', 'eased', 'lift', 'lifts', 'lifted', 'grant', 'grants', 'granted', 'allow', 'allows', 'allowed', 'ratify', 'ratifies', 'ratified', 'pass', 'passes', 'passed', 'exempt', 'exempts', 'exempted', 'back', 'backs', 'backed'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'approve_ease', polarity: 1 }]
+  ),
+  // judicial_relief (+1)
+  ...['stay', 'stays', 'stayed', 'quash', 'quashes', 'quashed', 'overturn', 'overturns', 'overturned', 'acquit', 'acquits', 'acquitted', 'bail', 'bails', 'bailed', 'uphold', 'upholds', 'upheld'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'judicial_relief', polarity: 1 }]
+  ),
+  // denial_reversal (-1)
+  ...['deny', 'denies', 'denied', 'refute', 'refutes', 'refuted', 'withdraw', 'withdraws', 'withdrew', 'withdrawn', 'retract', 'retracts', 'retracted', 'clarify', 'clarifies', 'clarified'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'denial_reversal', polarity: -1 }]
+  ),
+  // acquire_invest (+1)
+  ...['acquire', 'acquires', 'acquired', 'buy', 'buys', 'bought', 'invest', 'invests', 'invested', 'raise', 'raises', 'raised', 'bag', 'bags', 'bagged', 'win', 'wins', 'won', 'ink', 'inks', 'inked', 'sign', 'signs', 'signed', 'merge', 'merges', 'merged', 'launch', 'launches', 'launched'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'acquire_invest', polarity: 1 }]
+  ),
+  // appoint_lead (+1)
+  ...['appoint', 'appoints', 'appointed', 'name', 'names', 'named', 'elect', 'elects', 'elected', 'assume', 'assumes', 'assumed', 'elevate', 'elevates', 'elevated', 'tap', 'taps', 'tapped'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'appoint_lead', polarity: 1 }]
+  ),
+  // surge_beat (+1)
+  ...['surge', 'surges', 'surged', 'rally', 'rallies', 'rallied', 'jump', 'jumps', 'jumped', 'soar', 'soars', 'soared', 'beat', 'beats', 'top', 'tops', 'topped', 'rebound', 'rebounds', 'rebounded', 'cross', 'crosses', 'crossed'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'surge_beat', polarity: 1 }]
+  ),
+  // slump_miss (-1)
+  ...['plunge', 'plunges', 'plunged', 'slump', 'slumps', 'slumped', 'tumble', 'tumbles', 'tumbled', 'crash', 'crashes', 'crashed', 'fall', 'falls', 'fell', 'miss', 'misses', 'missed', 'default', 'defaults', 'defaulted', 'widen', 'widens', 'widened'].map(
+    (v): [string, { actionClass: SaoActionClass; polarity: -1 | 0 | 1 }] => [v, { actionClass: 'slump_miss', polarity: -1 }]
+  ),
+]);
+
+const SAO_PHRASAL_VERBS: ReadonlyArray<{
+  first: string;
+  second: string;
+  label: string;
+  actionClass: SaoActionClass;
+  polarity: -1 | 0 | 1;
+}> = [
+  { first: 'roll', second: 'back', label: 'rolls back', actionClass: 'denial_reversal', polarity: -1 },
+  { first: 'rolls', second: 'back', label: 'rolls back', actionClass: 'denial_reversal', polarity: -1 },
+  { first: 'rolled', second: 'back', label: 'rolled back', actionClass: 'denial_reversal', polarity: -1 },
+  { first: 'rule', second: 'out', label: 'rules out', actionClass: 'denial_reversal', polarity: -1 },
+  { first: 'rules', second: 'out', label: 'rules out', actionClass: 'denial_reversal', polarity: -1 },
+  { first: 'ruled', second: 'out', label: 'ruled out', actionClass: 'denial_reversal', polarity: -1 },
+];
+
+const SAO_SPAN_STOPWORDS = new Set([
+  'the', 'a', 'an', 'of', 'on', 'in', 'at', 'to', 'for', 'from', 'with', 'over',
+  'after', 'before', 'amid', 'under', 'into', 'by', 'as', 'is', 'are', 'was',
+  'were', 'be', 'been', 'being', 'has', 'have', 'had', 'will', 'may', 'can',
+  'its', 'their', 'his', 'her', 'our', 'new', 'more', 'all', 'not', 'no',
+  'against', 'between', 'about', 'that', 'this', 'order', 'orders', 'report',
+]);
+
+const PASSIVE_AUX_SET = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'being', 'gets', 'got']);
+
+function stripSaoTitleDecorations(rawTitle: string): string {
+  let s = (rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  s = s.replace(SAO_PREFIX_STRIP_REGEX, '').trim();
+  const dashIdx = s.lastIndexOf(' - ');
+  const pipeIdx = s.lastIndexOf(' | ');
+  const sepIdx = Math.max(dashIdx, pipeIdx);
+  if (sepIdx > 0) {
+    const suffix = s.slice(sepIdx + 3).trim();
+    if (suffix.length >= 2 && suffix.length <= 45) {
+      s = s.slice(0, sepIdx).trim();
+    }
+  }
+  return s;
+}
+
+function cleanSaoToken(raw: string): string {
+  return raw
+    .replace(/^[^A-Za-z0-9]+|['’`][^A-Za-z0-9]*$/g, '')
+    .replace(/[^A-Za-z0-9.&-]+$/g, '');
+}
+
+function extractKeyEntitySpan(rawTokens: string[], maxTokens = 4): string {
+  const caps: string[] = [];
+  const fallback: string[] = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const cleaned = cleanSaoToken(rawTokens[i]);
+    if (!cleaned || cleaned.length < 2) continue;
+    const lower = cleaned.toLowerCase();
+    if (SAO_SPAN_STOPWORDS.has(lower)) continue;
+    const isCapOrAcronym = /^[A-Z]/.test(cleaned) || /^[A-Z0-9]{2,}$/.test(cleaned);
+    if (isCapOrAcronym && caps.length < maxTokens) {
+      caps.push(cleaned);
+    } else if (fallback.length < maxTokens) {
+      fallback.push(cleaned);
+    }
+  }
+  const picked = caps.length > 0 ? caps : fallback.slice(0, 3);
+  return picked.join(' ');
+}
+
+function isOppositeSaoAction(a: SaoActionClass, b: SaoActionClass): boolean {
+  if (a === b || a === 'neutral_report' || b === 'neutral_report') return false;
+  return (
+    (a === 'tighten_sanction' && (b === 'judicial_relief' || b === 'approve_ease' || b === 'denial_reversal')) ||
+    (b === 'tighten_sanction' && (a === 'judicial_relief' || a === 'approve_ease' || a === 'denial_reversal')) ||
+    (a === 'approve_ease' && b === 'denial_reversal') ||
+    (b === 'approve_ease' && a === 'denial_reversal') ||
+    (a === 'acquire_invest' && b === 'denial_reversal') ||
+    (b === 'acquire_invest' && a === 'denial_reversal') ||
+    (a === 'surge_beat' && b === 'slump_miss') ||
+    (b === 'surge_beat' && a === 'slump_miss')
+  );
+}
+
+function saoEntityOverlapTokens(phrase: string): Set<string> {
+  const out = new Set<string>();
+  if (!phrase) return out;
+  const parts = phrase.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/);
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.length >= 2 && !SAO_SPAN_STOPWORDS.has(p)) {
+      out.add(normalizeDeltaToken(p) || p);
+    }
+  }
+  return out;
+}
+
+function shareSaoEntity(phraseA: string, phraseB: string): boolean {
+  const setA = saoEntityOverlapTokens(phraseA);
+  const setB = saoEntityOverlapTokens(phraseB);
+  if (setA.size === 0 || setB.size === 0) return false;
+  for (const tok of setA) {
+    if (setB.has(tok)) return true;
+  }
+  return false;
+}
+
+function isSaoRoleOrderReversal(
+  originSao: SaoEventTuple | null,
+  entrySao: SaoEventTuple | null
+): boolean {
+  if (!originSao || !entrySao) return false;
+  if (!isOppositeSaoAction(originSao.actionClass, entrySao.actionClass)) return false;
+
+  const swappedActorTarget =
+    (originSao.actor && entrySao.target && shareSaoEntity(originSao.actor, entrySao.target)) ||
+    (originSao.target && entrySao.actor && shareSaoEntity(originSao.target, entrySao.actor));
+
+  if (!swappedActorTarget) return false;
+  const sameActor =
+    originSao.actor && entrySao.actor && shareSaoEntity(originSao.actor, entrySao.actor);
+  if (sameActor && !(originSao.target && entrySao.target && shareSaoEntity(originSao.target, entrySao.target))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Deterministic Subject-Action-Object (SAO) event-tuple extractor with
+ * passive-voice role inversion ("barred by SEBI", "stayed by SAT").
+ */
+export function extractSaoEventTuple(rawTitle: string): SaoEventTuple | null {
+  const stripped = stripSaoTitleDecorations(rawTitle);
+  if (!stripped) return null;
+  const rawTokens = stripped.split(/\s+/).filter(Boolean);
+  if (rawTokens.length < 3) return null;
+
+  let pivotStart = -1;
+  let pivotEnd = -1;
+  let actionVerb = '';
+  let actionClass: SaoActionClass = 'neutral_report';
+  let polarity: -1 | 0 | 1 = 0;
+
+  for (let i = 1; i < rawTokens.length; i++) {
+    const low = cleanSaoToken(rawTokens[i]).toLowerCase();
+    if (!low) continue;
+
+    // Check 2-word phrasal verbs first
+    if (i + 1 < rawTokens.length) {
+      const lowNext = cleanSaoToken(rawTokens[i + 1]).toLowerCase();
+      let matchedPhrasal = false;
+      for (let p = 0; p < SAO_PHRASAL_VERBS.length; p++) {
+        const pv = SAO_PHRASAL_VERBS[p];
+        if (pv.first === low && pv.second === lowNext) {
+          pivotStart = i;
+          pivotEnd = i + 1;
+          actionVerb = pv.label;
+          actionClass = pv.actionClass;
+          polarity = pv.polarity;
+          matchedPhrasal = true;
+          break;
+        }
+      }
+      if (matchedPhrasal) break;
+    }
+
+    const hit = SAO_VERB_LOOKUP.get(low);
+    if (hit) {
+      pivotStart = i;
+      pivotEnd = i;
+      actionVerb = low;
+      actionClass = hit.actionClass;
+      polarity = hit.polarity;
+      break;
+    }
+  }
+
+  if (pivotStart < 1) return null;
+
+  let leftEnd = pivotStart;
+  while (leftEnd > 1 && PASSIVE_AUX_SET.has(cleanSaoToken(rawTokens[leftEnd - 1]).toLowerCase())) {
+    leftEnd--;
+  }
+  const leftSpan = extractKeyEntitySpan(rawTokens.slice(0, leftEnd), 4);
+  const rightSlice = rawTokens.slice(pivotEnd + 1);
+
+  const firstRightLower = rightSlice.length > 0 ? cleanSaoToken(rightSlice[0]).toLowerCase() : '';
+  const isPassive = firstRightLower === 'by' && rightSlice.length >= 2;
+
+  let actor: string;
+  let target: string;
+  if (isPassive) {
+    actor = extractKeyEntitySpan(rightSlice.slice(1), 4);
+    target = leftSpan;
+  } else {
+    actor = leftSpan;
+    target = extractKeyEntitySpan(rightSlice, 4);
+  }
+
+  if (!actor && !target) return null;
+  return {
+    actor: actor || 'Unspecified',
+    actionVerb,
+    actionClass,
+    polarity,
+    target: target || 'Market',
+    isPassive,
+  };
+}
+
+// --- 64-bit Dual-Uint32 SimHash + SWAR Hamming Distance ---
+
+function fnv1a32Seed(str: string, seed: number): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 2246822507) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 3266489909) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function computeStorySimHash64(tokens: string[], anchors: string[]): [number, number] {
+  const acc = new Float32Array(64);
+  const anchorSet = new Set(anchors);
+
+  const addFeature = (feat: string, weight: number) => {
+    const hLo = fnv1a32Seed(feat, 2166136261);
+    const hHi = fnv1a32Seed(feat, 0x9e3779b9);
+    for (let b = 0; b < 32; b++) {
+      acc[b] += (hLo & (1 << b)) !== 0 ? weight : -weight;
+      acc[32 + b] += (hHi & (1 << b)) !== 0 ? weight : -weight;
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    addFeature(tok, anchorSet.has(tok) ? 2.5 : 1.0);
+  }
+  for (let i = 0; i < anchors.length; i++) {
+    const anc = anchors[i];
+    if (anc) addFeature(`#${anc}`, 2.5);
+  }
+
+  let lo = 0;
+  let hi = 0;
+  for (let b = 0; b < 32; b++) {
+    if (acc[b] >= 0) lo |= 1 << b;
+    if (acc[32 + b] >= 0) hi |= 1 << b;
+  }
+  return [hi >>> 0, lo >>> 0];
+}
+
+function popcount32(x: number): number {
+  let v = x >>> 0;
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function hammingDistance64(hi1: number, lo1: number, hi2: number, lo2: number): number {
+  return popcount32((hi1 ^ hi2) >>> 0) + popcount32((lo1 ^ lo2) >>> 0);
+}
+
+function getIstDateKey(ms: number): string {
+  const d = new Date(ms + IST_OFFSET_MS);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function normalizeArcCategory(cat: string): string {
+  if (cat === 'culture') return 'entertainment';
+  if (cat === 'finance') return 'india_markets';
+  return cat;
+}
+
+function areArcCategoriesCompatible(catA: string, catB: string): boolean {
+  const a = normalizeArcCategory(catA);
+  const b = normalizeArcCategory(catB);
+  if (a === b) return true;
+  if ((a === 'india' && b === 'politics') || (a === 'politics' && b === 'india')) return true;
+  if (
+    (a === 'india_markets' && b === 'global_business') ||
+    (a === 'global_business' && b === 'india_markets')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const ARC_NON_ANCHOR_CAPS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after',
+  'amid', 'about', 'under', 'above', 'more', 'than', 'will', 'have', 'has', 'had',
+  'says', 'said', 'new', 'top', 'big', 'key', 'how', 'why', 'what', 'when',
+  'where', 'who', 'all', 'india', 'indian', 'global', 'world', 'market', 'markets',
+  'news', 'live', 'update', 'updates', 'breaking', 'watch', 'video', 'report',
+  'today', 'govt', 'government', 'minister', 'chief', 'national', 'state', 'court',
+]);
+
+function extractArcTokensAndAnchors(rawTitle: string): { tokens: string[]; anchors: string[] } {
+  const tokens: string[] = [];
+  const anchors: string[] = [];
+  const seenTok = new Set<string>();
+  const seenAnc = new Set<string>();
+  if (!rawTitle) return { tokens, anchors };
+
+  const words = stripSaoTitleDecorations(rawTitle).split(/\s+/);
+  for (let i = 0; i < words.length; i++) {
+    const cleaned = cleanSaoToken(words[i]);
+    if (!cleaned || cleaned.length < 2) continue;
+    const lower = cleaned.toLowerCase();
+    const isAcronym =
+      KNOWN_DELTA_ACRONYMS.has(lower) ||
+      (/^[A-Z0-9]{2,8}$/.test(cleaned) && /[A-Z]/.test(cleaned));
+    const isCap = /^[A-Z][A-Za-z0-9.-]{2,}$/.test(cleaned);
+    const norm = normalizeDeltaToken(lower) || lower;
+
+    if (!DELTA_STOPWORDS.has(lower) && (isAcronym || norm.length >= 3) && !seenTok.has(norm)) {
+      seenTok.add(norm);
+      tokens.push(norm);
+    }
+    if (
+      (isAcronym || isCap) &&
+      !ARC_NON_ANCHOR_CAPS.has(lower) &&
+      !ARC_NON_ANCHOR_CAPS.has(norm) &&
+      !seenAnc.has(norm) &&
+      norm.length >= 2
+    ) {
+      seenAnc.add(norm);
+      anchors.push(norm);
+    }
+  }
+  return { tokens, anchors };
+}
+
+const ARC_RESOLUTION_CUE_REGEX =
+  /\b(verdict\s+delivered|deal\s+closes?|deal\s+closed|ceasefire\s+holds?|settles?|concludes?|acquitted|bill\s+signed|cleared\s+of\s+charges|case\s+closed)\b/i;
+
+const ARC_OFFICIAL_ACTOR_REGEX =
+  /\b(rbi|sebi|fed|federal\s+reserve|ecb|boj|boe|supremecourt|supreme\s+court|high\s+court|hc|sc|cabinet|ministry|cci|nclt|nclat|sat|irdai|court|bench|govt|government)\b/i;
+
+function computeNextArcPhase(
+  title: string,
+  sao: SaoEventTuple | null,
+  prevPolarity: -1 | 0 | 1,
+  totalClustersLinked: number,
+  peakWireVelocity: number,
+  daySpanCount: number
+): NarrativeArcPhase {
+  if (ARC_RESOLUTION_CUE_REGEX.test(title)) {
+    return 'RESOLVED';
+  }
+  if (
+    sao &&
+    (sao.actionClass === 'denial_reversal' ||
+      sao.actionClass === 'judicial_relief' ||
+      (sao.polarity !== 0 && prevPolarity !== 0 && sao.polarity !== prevPolarity))
+  ) {
+    return 'CONTESTED';
+  }
+  if (
+    sao &&
+    (sao.actionClass === 'tighten_sanction' || sao.actionClass === 'approve_ease') &&
+    ARC_OFFICIAL_ACTOR_REGEX.test(sao.actor)
+  ) {
+    return 'OFFICIAL_ACTION';
+  }
+  if (totalClustersLinked >= 2 || peakWireVelocity >= 4 || daySpanCount >= 2) {
+    return 'ESCALATING';
+  }
+  return 'EMERGING';
+}
+
+function ensureNarrativeArcs(): NarrativeArcNode[] {
+  if (!Array.isArray(brainState.narrativeArcs)) {
+    brainState.narrativeArcs = [];
+  }
+  return brainState.narrativeArcs;
+}
+
+/**
+ * Corpus KL/Jeffreys divergence sensor across the 9 primary desks.
+ * Temporarily boosts learning plasticity when a sudden desk regime shock hits (KL >= 0.12).
+ */
+export function observeCorpusRegimeDrift(
+  categoryCounts: Record<string, number>,
+  totalItems: number
+): number {
+  if (!totalItems || totalItems < 5) return 0;
+  const k = ARC_DESK_ORDER.length;
+  const eps = 1e-4;
+  const curDist = new Array<number>(k);
+  let sumCur = 0;
+
+  for (let i = 0; i < k; i++) {
+    const desk = ARC_DESK_ORDER[i];
+    const v = Math.max(0, categoryCounts[desk] || 0) + eps * totalItems;
+    curDist[i] = v;
+    sumCur += v;
+  }
+  for (let i = 0; i < k; i++) {
+    curDist[i] /= sumCur;
+  }
+
+  const drift = ensureDriftState();
+  if (!drift.prevDeskDist || drift.prevDeskDist.length !== k) {
+    drift.prevDeskDist = curDist;
+    return 0;
+  }
+
+  let jeffreys = 0;
+  for (let i = 0; i < k; i++) {
+    const p = Math.max(eps, curDist[i]);
+    const q = Math.max(eps, drift.prevDeskDist[i]);
+    jeffreys += (p - q) * Math.log(p / q);
+  }
+  const symKl = Math.max(0, 0.5 * jeffreys);
+
+  for (let i = 0; i < k; i++) {
+    drift.prevDeskDist[i] = 0.85 * drift.prevDeskDist[i] + 0.15 * curDist[i];
+  }
+
+  if (symKl >= 0.12) {
+    drift.plasticityMultiplier = Math.max(drift.plasticityMultiplier, 1.8);
+    scheduleBrainSave();
+  }
+  return Math.round(symKl * 10000) / 10000;
+}
+
+/**
+ * Observes developing/multi-wire clusters across a 7-day rolling SimHash episodic memory
+ * and updates their narrative lifecycle phase deterministically.
+ */
+export function observeNarrativeArcs(
+  clusteredItems: NewsItem[],
+  nowMs = Date.now()
+): Map<string, NarrativeArcNode> {
+  const itemToArc = new Map<string, NarrativeArcNode>();
+  if (!clusteredItems || clusteredItems.length === 0) return itemToArc;
+
+  const arcs = ensureNarrativeArcs();
+  let mutated = false;
+
+  for (let i = arcs.length - 1; i >= 0; i--) {
+    if (nowMs - arcs[i].lastUpdatedMs > ARC_RETENTION_MS) {
+      arcs.splice(i, 1);
+      mutated = true;
+    }
+  }
+
+  const categoryCounts: Record<string, number> = {};
+
+  for (let i = 0; i < clusteredItems.length; i++) {
+    const item = clusteredItems[i];
+    if (!item || !item.id || !item.title) continue;
+    const normCat = normalizeArcCategory(item.category);
+    categoryCounts[normCat] = (categoryCounts[normCat] || 0) + 1;
+
+    const wireCount = item.velocityWiresCount || 1 + (item.clusteredSources?.length || 0);
+    const isEligible =
+      wireCount >= 2 || item.urgency === 'flash' || item.urgency === 'developing';
+    if (!isEligible) continue;
+
+    const { tokens, anchors } = extractArcTokensAndAnchors(item.title);
+    if (anchors.length === 0) continue;
+
+    const [simHi, simLo] = computeStorySimHash64(tokens, anchors);
+    const itemTsRaw = Date.parse(item.publishedAt || '');
+    const itemMs = Number.isFinite(itemTsRaw) && itemTsRaw > 0 ? itemTsRaw : nowMs;
+    if (nowMs - itemMs > ARC_RETENTION_MS) continue;
+
+    let bestArc: NarrativeArcNode | null = null;
+    let bestMatchScore = 0;
+
+    for (let a = 0; a < arcs.length; a++) {
+      const candidate = arcs[a];
+      if (nowMs - candidate.lastUpdatedMs > ARC_RETENTION_MS) continue;
+      if (!areArcCategoriesCompatible(item.category, candidate.category)) continue;
+
+      let sharedAnchors = 0;
+      for (let x = 0; x < anchors.length; x++) {
+        if (candidate.coreAnchors.includes(anchors[x])) {
+          sharedAnchors++;
+        }
+      }
+      if (sharedAnchors === 0) continue;
+
+      const dist = hammingDistance64(simHi, simLo, candidate.simHashHi, candidate.simHashLo);
+      const matches = sharedAnchors >= 2 || (sharedAnchors >= 1 && dist <= 12);
+      if (!matches) continue;
+
+      const matchScore = sharedAnchors * 10 - dist * 0.25;
+      if (matchScore > bestMatchScore) {
+        bestMatchScore = matchScore;
+        bestArc = candidate;
+      }
+    }
+
+    const sao = extractSaoEventTuple(item.title);
+    const itemPol: -1 | 0 | 1 = sao ? sao.polarity : 0;
+
+    if (!bestArc) {
+      const coreAnchors = anchors.slice(0, 5);
+      const arcId = `arc-${coreAnchors.slice(0, 2).join('-')}-${simHi.toString(16)}`;
+      const initialPhase = computeNextArcPhase(item.title, sao, 0, 1, wireCount, 1);
+      const newArc: NarrativeArcNode = {
+        arcId,
+        simHashHi: simHi,
+        simHashLo: simLo,
+        coreAnchors,
+        headlineLabel: item.title.slice(0, 120),
+        category: normCat,
+        phase: initialPhase,
+        firstSeenMs: itemMs,
+        lastUpdatedMs: itemMs,
+        daySpanCount: 1,
+        totalClustersLinked: 1,
+        peakWireVelocity: wireCount,
+        lastPolarity: itemPol,
+        seenClusterIds: [item.id],
+      };
+      arcs.push(newArc);
+      itemToArc.set(item.id, newArc);
+      mutated = true;
+    } else {
+      const alreadyLinked = bestArc.seenClusterIds.includes(item.id);
+      if (!alreadyLinked) {
+        const prevDateKey = getIstDateKey(bestArc.lastUpdatedMs);
+        const itemDateKey = getIstDateKey(itemMs);
+        if (itemDateKey !== prevDateKey) {
+          bestArc.daySpanCount += 1;
+        }
+        bestArc.totalClustersLinked += 1;
+        bestArc.seenClusterIds.push(item.id);
+        if (bestArc.seenClusterIds.length > MAX_ARC_CLUSTER_IDS) {
+          bestArc.seenClusterIds.shift();
+        }
+        mutated = true;
+      }
+      if (wireCount > bestArc.peakWireVelocity) {
+        bestArc.peakWireVelocity = wireCount;
+        mutated = true;
+      }
+      if (itemMs > bestArc.lastUpdatedMs) {
+        bestArc.lastUpdatedMs = itemMs;
+        bestArc.simHashHi = simHi;
+        bestArc.simHashLo = simLo;
+        bestArc.headlineLabel = item.title.slice(0, 120);
+        mutated = true;
+      }
+      if (itemMs < bestArc.firstSeenMs) {
+        bestArc.firstSeenMs = itemMs;
+      }
+      const nextPhase = computeNextArcPhase(
+        item.title,
+        sao,
+        bestArc.lastPolarity,
+        bestArc.totalClustersLinked,
+        bestArc.peakWireVelocity,
+        bestArc.daySpanCount
+      );
+      if (nextPhase !== bestArc.phase) {
+        bestArc.phase = nextPhase;
+        mutated = true;
+      }
+      if (itemPol !== 0) {
+        bestArc.lastPolarity = itemPol;
+      }
+      for (let x = 0; x < anchors.length && bestArc.coreAnchors.length < 5; x++) {
+        if (!bestArc.coreAnchors.includes(anchors[x])) {
+          bestArc.coreAnchors.push(anchors[x]);
+        }
+      }
+      itemToArc.set(item.id, bestArc);
+    }
+  }
+
+  if (arcs.length > MAX_NARRATIVE_ARCS) {
+    arcs.sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs);
+    arcs.length = MAX_NARRATIVE_ARCS;
+    mutated = true;
+  }
+
+  observeCorpusRegimeDrift(categoryCounts, clusteredItems.length);
+
+  if (mutated) {
+    scheduleBrainSave();
+  }
+  return itemToArc;
+}
+
+export function extractNarrativeArcsSnapshot(): NarrativeArcNode[] {
+  const arcs = ensureNarrativeArcs();
+  const out = new Array<NarrativeArcNode>(arcs.length);
+  for (let i = 0; i < arcs.length; i++) {
+    const a = arcs[i];
+    out[i] = {
+      ...a,
+      coreAnchors: [...a.coreAnchors],
+      seenClusterIds: [...a.seenClusterIds],
+    };
+  }
+  return out;
+}
+
+export function mergeWorkerArcsOnMain(arcs?: NarrativeArcNode[]): void {
+  if (!Array.isArray(arcs) || arcs.length === 0) return;
+  const current = ensureNarrativeArcs();
+  const { merged, mutated } = mergeArcNodeLists(current, arcs);
+  if (mutated) {
+    brainState.narrativeArcs = merged;
+    scheduleBrainSave();
+  }
+}
+
+export function findNarrativeArcForStory(
+  item: Pick<NewsItem, 'id' | 'title' | 'category'>
+): NarrativeArcNode | null {
+  const arcs = brainState.narrativeArcs;
+  if (!arcs || arcs.length === 0 || !item?.title) return null;
+
+  if (item.id) {
+    for (let i = 0; i < arcs.length; i++) {
+      if (arcs[i].seenClusterIds.includes(item.id)) {
+        return arcs[i];
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const { tokens, anchors } = extractArcTokensAndAnchors(item.title);
+  if (anchors.length === 0) return null;
+  const [simHi, simLo] = computeStorySimHash64(tokens, anchors);
+
+  let bestArc: NarrativeArcNode | null = null;
+  let bestScore = 0;
+
+  for (let i = 0; i < arcs.length; i++) {
+    const candidate = arcs[i];
+    if (nowMs - candidate.lastUpdatedMs > ARC_RETENTION_MS) continue;
+    if (!areArcCategoriesCompatible(item.category, candidate.category)) continue;
+
+    let sharedAnchors = 0;
+    for (let x = 0; x < anchors.length; x++) {
+      if (candidate.coreAnchors.includes(anchors[x])) sharedAnchors++;
+    }
+    if (sharedAnchors === 0) continue;
+
+    const dist = hammingDistance64(simHi, simLo, candidate.simHashHi, candidate.simHashLo);
+    if (sharedAnchors >= 2 || (sharedAnchors >= 1 && dist <= 12)) {
+      const score = sharedAnchors * 10 - dist * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        bestArc = candidate;
+      }
+    }
+  }
+
+  return bestArc;
+}
+
+// ============================================================================
+// Phase 10B: Asymmetric Causal Lead-Lag Graph & Cross-Wire Consensus Verifier
+// ============================================================================
+
+function ensureCausalEdges(): Record<string, CausalEdgeStat> {
+  if (!brainState.causalEdges || typeof brainState.causalEdges !== 'object') {
+    brainState.causalEdges = {};
+  }
+  return brainState.causalEdges;
+}
+
+function ensureObservedCausalPairKeys(): string[] {
+  if (!Array.isArray(brainState.observedCausalPairKeys)) {
+    brainState.observedCausalPairKeys = [];
+  }
+  return brainState.observedCausalPairKeys;
+}
+
+function pruneCausalEdgesInPlace(edges: Record<string, CausalEdgeStat>): boolean {
+  const keys = Object.keys(edges);
+  if (keys.length <= MAX_CAUSAL_EDGES) return false;
+  keys.sort((ka, kb) => {
+    const ea = edges[ka];
+    const eb = edges[kb];
+    const massA = ea.forwardHits + ea.reverseHits;
+    const massB = eb.forwardHits + eb.reverseHits;
+    if (massB !== massA) return massB - massA;
+    return eb.lastObservedMs - ea.lastObservedMs;
+  });
+  for (let i = MAX_CAUSAL_EDGES; i < keys.length; i++) {
+    delete edges[keys[i]];
+  }
+  return true;
+}
+
+function mergeCausalEdgeRecords(
+  target: Record<string, CausalEdgeStat>,
+  incoming: Record<string, CausalEdgeStat>
+): boolean {
+  let mutated = false;
+  for (const [key, stat] of Object.entries(incoming)) {
+    if (!key || !key.includes('>') || !stat || typeof stat !== 'object') continue;
+    const fwd =
+      typeof stat.forwardHits === 'number' && Number.isFinite(stat.forwardHits)
+        ? Math.max(0, stat.forwardHits)
+        : 0;
+    const rev =
+      typeof stat.reverseHits === 'number' && Number.isFinite(stat.reverseHits)
+        ? Math.max(0, stat.reverseHits)
+        : 0;
+    if (fwd <= 0 && rev <= 0) continue;
+    const ts =
+      typeof stat.lastObservedMs === 'number' && Number.isFinite(stat.lastObservedMs)
+        ? stat.lastObservedMs
+        : Date.now();
+    const prev = target[key];
+    if (!prev) {
+      target[key] = { forwardHits: fwd, reverseHits: rev, lastObservedMs: ts };
+      mutated = true;
+    } else {
+      const nextFwd = Math.max(prev.forwardHits, fwd);
+      const nextRev = Math.max(prev.reverseHits, rev);
+      const nextTs = Math.max(prev.lastObservedMs, ts);
+      if (
+        nextFwd > prev.forwardHits ||
+        nextRev > prev.reverseHits ||
+        nextTs > prev.lastObservedMs
+      ) {
+        prev.forwardHits = nextFwd;
+        prev.reverseHits = nextRev;
+        prev.lastObservedMs = nextTs;
+        mutated = true;
+      }
+    }
+  }
+  return mutated;
+}
+
+function formatCausalDisplayTerm(rawTerm: string): string {
+  const lower = (rawTerm || '').toLowerCase();
+  if (!lower) return '';
+  if (KNOWN_DELTA_ACRONYMS.has(lower)) return lower.toUpperCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+/**
+ * Observes directed time-lagged cross-entity transitions (15m <= dt <= 180m)
+ * across significant news clusters to learn asymmetric market/policy ripple chains.
+ */
+export function observeCausalLeadLagGraph(
+  clusteredItems: NewsItem[],
+  extractAnchorsFn: (title: string) => Set<string>
+): void {
+  if (!clusteredItems || clusteredItems.length < 2) return;
+
+  const nowMs = Date.now();
+  const candidates: Array<{
+    id: string;
+    ts: number;
+    anchors: string[];
+    anchorSet: Set<string>;
+    weightBoost: number;
+  }> = [];
+
+  for (let i = 0; i < clusteredItems.length; i++) {
+    const item = clusteredItems[i];
+    if (!item || !item.id || !item.title) continue;
+    const wireCount = item.velocityWiresCount || 1 + (item.clusteredSources?.length || 0);
+    const isSignificant =
+      wireCount >= 2 || item.urgency === 'flash' || item.urgency === 'developing';
+    if (!isSignificant) continue;
+
+    const ts = Date.parse(item.publishedAt || '');
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    if (nowMs - ts > CAUSAL_LOOKBACK_MS || ts > nowMs + 10 * 60_000) continue;
+
+    const rawAnchors = extractAnchorsFn(item.title);
+    if (!rawAnchors || rawAnchors.size === 0) continue;
+    const anchors: string[] = [];
+    const anchorSet = new Set<string>();
+    for (const a of rawAnchors) {
+      const clean = (a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (clean.length < 2 || anchorSet.has(clean)) continue;
+      anchorSet.add(clean);
+      anchors.push(clean);
+      if (anchors.length >= 5) break;
+    }
+    if (anchors.length === 0) continue;
+
+    candidates.push({
+      id: item.id,
+      ts,
+      anchors,
+      anchorSet,
+      weightBoost: item.urgency === 'flash' || item.isSurge ? 1.35 : 1.0,
+    });
+  }
+
+  if (candidates.length < 2) return;
+
+  // Keep newest 180 significant clusters, then sort oldest-to-newest
+  candidates.sort((a, b) => b.ts - a.ts);
+  if (candidates.length > 180) {
+    candidates.length = 180;
+  }
+  candidates.sort((a, b) => a.ts - b.ts);
+
+  const edges = ensureCausalEdges();
+  const pairKeys = ensureObservedCausalPairKeys();
+  if (observedCausalPairSet.size !== pairKeys.length) {
+    observedCausalPairSet = new Set(pairKeys);
+  }
+
+  let decayedOnce = false;
+  let mutated = false;
+  const MAX_PAIRS_PER_EARLIER = 3;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const earlier = candidates[i];
+    let pairsForEarlier = 0;
+    for (let j = i + 1; j < candidates.length && pairsForEarlier < MAX_PAIRS_PER_EARLIER; j++) {
+      const later = candidates[j];
+      const dtMs = later.ts - earlier.ts;
+      if (dtMs < CAUSAL_MIN_LAG_MS) continue;
+      if (dtMs > CAUSAL_MAX_LAG_MS) break;
+      if (earlier.id === later.id) continue;
+
+      const pairKey = `${earlier.id}>${later.id}`;
+      if (observedCausalPairSet.has(pairKey)) {
+        pairsForEarlier++;
+        continue;
+      }
+
+      // Require novel cross-entity anchors in `later` that were absent in `earlier`
+      const novelLater: string[] = [];
+      for (let b = 0; b < later.anchors.length; b++) {
+        const cand = later.anchors[b];
+        if (!earlier.anchorSet.has(cand)) {
+          novelLater.push(cand);
+          if (novelLater.length >= 3) break;
+        }
+      }
+      if (novelLater.length === 0) continue;
+
+      // Apply gentle decay once when at least one new cluster pair is actually observed
+      if (!decayedOnce) {
+        decayedOnce = true;
+        for (const key of Object.keys(edges)) {
+          edges[key].forwardHits *= CAUSAL_PAIR_DECAY;
+          edges[key].reverseHits *= CAUSAL_PAIR_DECAY;
+          if (edges[key].forwardHits + edges[key].reverseHits < 0.05) {
+            delete edges[key];
+          }
+        }
+      }
+
+      const w = Math.exp(-dtMs / CAUSAL_HALF_SCALE_MS) * earlier.weightBoost;
+      const srcLimit = Math.min(3, earlier.anchors.length);
+      for (let aIdx = 0; aIdx < srcLimit; aIdx++) {
+        const a = earlier.anchors[aIdx];
+        for (let bIdx = 0; bIdx < novelLater.length; bIdx++) {
+          const b = novelLater[bIdx];
+          if (a === b) continue;
+          const revKey = `${b}>${a}`;
+          const existingRev = edges[revKey];
+          if (existingRev) {
+            existingRev.reverseHits += w;
+            if (later.ts > existingRev.lastObservedMs) {
+              existingRev.lastObservedMs = later.ts;
+            }
+          } else {
+            const fwdKey = `${a}>${b}`;
+            const existingFwd = edges[fwdKey];
+            if (existingFwd) {
+              existingFwd.forwardHits += w;
+              if (later.ts > existingFwd.lastObservedMs) {
+                existingFwd.lastObservedMs = later.ts;
+              }
+            } else {
+              edges[fwdKey] = {
+                forwardHits: w,
+                reverseHits: 0,
+                lastObservedMs: later.ts,
+              };
+            }
+          }
+        }
+      }
+
+      observedCausalPairSet.add(pairKey);
+      pairKeys.push(pairKey);
+      pairsForEarlier++;
+      mutated = true;
+    }
+  }
+
+  if (pairKeys.length > MAX_OBSERVED_CAUSAL_PAIRS) {
+    const excess = pairKeys.length - MAX_OBSERVED_CAUSAL_PAIRS;
+    pairKeys.splice(0, excess);
+    observedCausalPairSet = new Set(pairKeys);
+  }
+
+  if (mutated) {
+    pruneCausalEdgesInPlace(edges);
+    scheduleBrainSave();
+  }
+}
+
+/**
+ * Predicts top downstream causal ripple targets for a seed term or anchor set
+ * based on asymmetric directional lag-lead dominance (Transfer Entropy proxy).
+ */
+export function predictDownstreamRipples(
+  seedTermOrAnchors: string | string[],
+  limit = 3
+): CausalRipplePrediction[] {
+  const edges = brainState.causalEdges;
+  if (!edges || limit <= 0) return [];
+
+  const seeds = Array.isArray(seedTermOrAnchors) ? seedTermOrAnchors : [seedTermOrAnchors];
+  const seedSet = new Set<string>();
+  for (let i = 0; i < seeds.length; i++) {
+    const clean = (seeds[i] || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (clean.length >= 2) {
+      seedSet.add(clean);
+    }
+  }
+  if (seedSet.size === 0) return [];
+
+  const agg = new Map<string, { fwd: number; rev: number }>();
+
+  for (const [key, stat] of Object.entries(edges)) {
+    const sep = key.indexOf('>');
+    if (sep <= 0 || sep >= key.length - 1) continue;
+    const a = key.slice(0, sep);
+    const b = key.slice(sep + 1);
+    const aMatch = seedSet.has(a);
+    const bMatch = seedSet.has(b);
+    if (aMatch === bMatch) continue; // neither matches, or both are inside seedSet
+
+    const target = aMatch ? b : a;
+    const fwdAdd = aMatch ? stat.forwardHits : stat.reverseHits;
+    const revAdd = aMatch ? stat.reverseHits : stat.forwardHits;
+    const cur = agg.get(target);
+    if (cur) {
+      cur.fwd += fwdAdd;
+      cur.rev += revAdd;
+    } else {
+      agg.set(target, { fwd: fwdAdd, rev: revAdd });
+    }
+  }
+
+  const predictions: CausalRipplePrediction[] = [];
+  for (const [target, counts] of agg.entries()) {
+    if (counts.fwd < 1.8) continue;
+    const lagLeadRatio = (counts.fwd + 0.5) / (counts.rev + 0.5);
+    if (lagLeadRatio < 1.65) continue;
+    const directionScore = clamp(
+      (1 - 1 / lagLeadRatio) * Math.tanh(counts.fwd / 3.5),
+      0,
+      1
+    );
+    predictions.push({
+      targetTerm: formatCausalDisplayTerm(target),
+      directionScore: Math.round(directionScore * 1000) / 1000,
+      lagLeadRatio: Math.round(lagLeadRatio * 100) / 100,
+    });
+  }
+
+  predictions.sort((a, b) => {
+    if (b.directionScore !== a.directionScore) return b.directionScore - a.directionScore;
+    return b.lagLeadRatio - a.lagLeadRatio;
+  });
+
+  return predictions.slice(0, limit);
+}
+
+export function extractCausalGraphSnapshot(): {
+  causalEdges: Record<string, CausalEdgeStat>;
+  observedCausalPairKeys: string[];
+} {
+  const edges = ensureCausalEdges();
+  const copyEdges: Record<string, CausalEdgeStat> = {};
+  for (const [k, v] of Object.entries(edges)) {
+    copyEdges[k] = {
+      forwardHits: v.forwardHits,
+      reverseHits: v.reverseHits,
+      lastObservedMs: v.lastObservedMs,
+    };
+  }
+  const copyPairs = [...ensureObservedCausalPairKeys()].slice(-MAX_OBSERVED_CAUSAL_PAIRS);
+  return { causalEdges: copyEdges, observedCausalPairKeys: copyPairs };
+}
+
+export function mergeWorkerCausalGraphOnMain(snapshot?: {
+  causalEdges: Record<string, CausalEdgeStat>;
+  observedCausalPairKeys: string[];
+}): void {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const currentEdges = ensureCausalEdges();
+  const currentPairs = ensureObservedCausalPairKeys();
+  if (observedCausalPairSet.size !== currentPairs.length) {
+    observedCausalPairSet = new Set(currentPairs);
+  }
+
+  let hasNewPairs = false;
+  if (Array.isArray(snapshot.observedCausalPairKeys)) {
+    for (let i = 0; i < snapshot.observedCausalPairKeys.length; i++) {
+      const k = snapshot.observedCausalPairKeys[i];
+      if (typeof k === 'string' && k.length > 0 && !observedCausalPairSet.has(k)) {
+        observedCausalPairSet.add(k);
+        currentPairs.push(k);
+        hasNewPairs = true;
+      }
+    }
+    if (currentPairs.length > MAX_OBSERVED_CAUSAL_PAIRS) {
+      const excess = currentPairs.length - MAX_OBSERVED_CAUSAL_PAIRS;
+      currentPairs.splice(0, excess);
+      observedCausalPairSet = new Set(currentPairs);
+    }
+  }
+
+  const edgesMutated = snapshot.causalEdges
+    ? mergeCausalEdgeRecords(currentEdges, snapshot.causalEdges)
+    : false;
+  if (edgesMutated) {
+    pruneCausalEdgesInPlace(currentEdges);
+  }
+
+  if (hasNewPairs) {
+    scheduleBrainSave();
+  }
+}
+
+type ConsensusUnitFamily = 'inr_cr' | 'usd_m' | 'bps' | 'pct';
+
+interface ParsedConsensusFigure {
+  family: ConsensusUnitFamily;
+  value: number;
+  raw: string;
+}
+
+function parseSingleConsensusFigure(rawFig: string): ParsedConsensusFigure | null {
+  const raw = (rawFig || '').trim();
+  if (!raw) return null;
+  const upper = raw.toUpperCase().replace(/\s+/g, ' ');
+
+  const bpsMatch = /^(\d+(?:\.\d+)?)\s*BPS$/.exec(upper);
+  if (bpsMatch) {
+    const val = parseFloat(bpsMatch[1]);
+    return Number.isFinite(val) ? { family: 'bps', value: val, raw } : null;
+  }
+
+  const inrMatch = /^₹\s*([\d,]+(?:\.\d+)?)\s*(LAKH\s*CR|LAKH|CR)$/.exec(upper);
+  if (inrMatch) {
+    const num = parseFloat(inrMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(num)) return null;
+    const unit = inrMatch[2].replace(/\s+/g, ' ');
+    const mult = unit === 'LAKH CR' ? 100_000 : unit === 'LAKH' ? 0.01 : 1;
+    return { family: 'inr_cr', value: num * mult, raw };
+  }
+
+  const usdMatch = /^\$\s*([\d,]+(?:\.\d+)?)\s*([KMBT])$/.exec(upper);
+  if (usdMatch) {
+    const num = parseFloat(usdMatch[1].replace(/,/g, ''));
+    if (!Number.isFinite(num)) return null;
+    const unit = usdMatch[2];
+    const mult =
+      unit === 'T' ? 1_000_000 : unit === 'B' ? 1_000 : unit === 'M' ? 1 : 0.001;
+    return { family: 'usd_m', value: num * mult, raw };
+  }
+
+  const pctMatch = /^([+-]?\d+(?:\.\d+)?)%$/.exec(upper);
+  if (pctMatch) {
+    const val = parseFloat(pctMatch[1]);
+    return Number.isFinite(val) ? { family: 'pct', value: val, raw } : null;
+  }
+
+  return null;
+}
+
+function computeMedian(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function formatCompactNumber(val: number): string {
+  const abs = Math.abs(val);
+  if (abs >= 1000) {
+    return Math.round(val).toLocaleString('en-US');
+  }
+  const rounded = Math.round(val * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(abs < 10 ? 2 : 1).replace(/\.?0+$/, '');
+}
+
+function formatConsensusUnitValue(family: ConsensusUnitFamily, value: number): string {
+  if (family === 'inr_cr') {
+    if (value >= 100_000) return `₹${formatCompactNumber(value / 100_000)} Lakh Cr`;
+    if (value >= 1) return `₹${formatCompactNumber(value)} Cr`;
+    return `₹${formatCompactNumber(value * 100)} Lakh`;
+  }
+  if (family === 'usd_m') {
+    if (value >= 1_000_000) return `$${formatCompactNumber(value / 1_000_000)}T`;
+    if (value >= 1_000) return `$${formatCompactNumber(value / 1_000)}B`;
+    if (value >= 1) return `$${formatCompactNumber(value)}M`;
+    return `$${formatCompactNumber(value * 1_000)}K`;
+  }
+  if (family === 'bps') return `${formatCompactNumber(value)} bps`;
+  return `${formatCompactNumber(value)}%`;
+}
+
+/**
+ * Verifies numerical and SAO stance consensus across deduplicated canonical wires
+ * covering the same cluster, flagging MAD-based numerical outliers and contested framing.
+ */
+export function verifyClusterConsensus(
+  entries: Array<{ source: string; title: string; summary?: string }>,
+  extractFiguresFn: (title: string, summary?: string) => string[],
+  canonicalKeyFn?: (source: string) => string
+): ClusterConsensusReport {
+  const emptyReport: ClusterConsensusReport = {
+    consensusFigures: [],
+    outlierDispatches: [],
+    stanceAgreement: 'majority',
+    summaryNote: '',
+  };
+  if (!entries || entries.length < 2) return emptyReport;
+
+  // Deduplicate by canonical publisher key so sub-feeds from one outlet count once
+  const byPublisher = new Map<string, { source: string; title: string; summary?: string }>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry || !entry.title) continue;
+    const key = resolveCanonicalKey(entry.source || '', canonicalKeyFn);
+    const prev = byPublisher.get(key);
+    const curLen = entry.title.length + (entry.summary?.length || 0);
+    const prevLen = prev ? prev.title.length + (prev.summary?.length || 0) : -1;
+    if (!prev || curLen > prevLen) {
+      byPublisher.set(key, entry);
+    }
+  }
+
+  const deduped = Array.from(byPublisher.values());
+  if (deduped.length < 2) return emptyReport;
+
+  const familyEntries: Record<
+    ConsensusUnitFamily,
+    Array<{ source: string; value: number; raw: string; isSingleValue: boolean }>
+  > = {
+    inr_cr: [],
+    usd_m: [],
+    bps: [],
+    pct: [],
+  };
+
+  let posCount = 0;
+  let negCount = 0;
+  let denialReversalCount = 0;
+  let affirmativeCount = 0;
+
+  for (let i = 0; i < deduped.length; i++) {
+    const entry = deduped[i];
+    const figs = extractFiguresFn(entry.title, entry.summary) || [];
+    const grouped: Record<ConsensusUnitFamily, ParsedConsensusFigure[]> = {
+      inr_cr: [],
+      usd_m: [],
+      bps: [],
+      pct: [],
+    };
+    for (let f = 0; f < figs.length; f++) {
+      const parsed = parseSingleConsensusFigure(figs[f]);
+      if (parsed) {
+        grouped[parsed.family].push(parsed);
+      }
+    }
+    const families: ConsensusUnitFamily[] = ['inr_cr', 'usd_m', 'bps', 'pct'];
+    for (let fi = 0; fi < families.length; fi++) {
+      const fam = families[fi];
+      const list = grouped[fam];
+      if (list.length > 0) {
+        familyEntries[fam].push({
+          source: entry.source,
+          value: list[0].value,
+          raw: list[0].raw,
+          isSingleValue: list.length === 1,
+        });
+      }
+    }
+
+    const sao = extractSaoEventTuple(entry.title);
+    if (sao) {
+      if (sao.polarity === 1) posCount++;
+      else if (sao.polarity === -1) negCount++;
+      if (sao.actionClass === 'denial_reversal') {
+        denialReversalCount++;
+      } else if (sao.actionClass !== 'neutral_report') {
+        affirmativeCount++;
+      }
+    }
+  }
+
+  const consensusFigures: string[] = [];
+  const outlierDispatches: { source: string; figure: string; consensusFigure: string }[] = [];
+  const families: ConsensusUnitFamily[] = ['inr_cr', 'usd_m', 'bps', 'pct'];
+
+  for (let fi = 0; fi < families.length; fi++) {
+    const fam = families[fi];
+    const list = familyEntries[fam];
+    if (list.length < 2) continue;
+
+    const values = list.map((x) => x.value);
+    const med = computeMedian(values);
+    const medScale = Math.max(Math.abs(med), 1e-9);
+    const agreedCount = list.filter((x) => Math.abs(x.value - med) <= 0.12 * medScale).length;
+    const medDisplay = formatConsensusUnitValue(fam, med);
+
+    if (agreedCount >= 2) {
+      consensusFigures.push(medDisplay);
+    }
+
+    // MAD outlier check when >= 3 distinct publishers report a single value in this unit family
+    const singleItems = list.filter((x) => x.isSingleValue);
+    if (singleItems.length >= 3) {
+      const singleVals = singleItems.map((x) => x.value);
+      const singleMed = computeMedian(singleVals);
+      const singleScale = Math.max(Math.abs(singleMed), 1e-9);
+      const tightAgree = singleItems.filter(
+        (x) => Math.abs(x.value - singleMed) <= 0.08 * singleScale
+      ).length;
+      if (tightAgree >= 2) {
+        const absDevs = singleVals.map((v) => Math.abs(v - singleMed));
+        const mad = computeMedian(absDevs);
+        const madFloor = Math.max(mad, 0.02 * singleScale);
+        const consensusDisplay = formatConsensusUnitValue(fam, singleMed);
+        for (let s = 0; s < singleItems.length; s++) {
+          const item = singleItems[s];
+          const dev = Math.abs(item.value - singleMed);
+          if (dev > 0.3 * singleScale && dev > 3 * madFloor) {
+            outlierDispatches.push({
+              source: item.source,
+              figure: item.raw,
+              consensusFigure: consensusDisplay,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  let stanceAgreement: 'unanimous' | 'majority' | 'contested' = 'majority';
+  const polarizedTotal = posCount + negCount;
+  if (
+    (denialReversalCount >= 1 && affirmativeCount >= 1) ||
+    (posCount >= 1 && negCount >= 1 && Math.min(posCount, negCount) / polarizedTotal >= 0.3)
+  ) {
+    stanceAgreement = 'contested';
+  } else if (
+    (posCount >= 3 && negCount === 0) ||
+    (negCount >= 3 && posCount === 0)
+  ) {
+    stanceAgreement = 'unanimous';
+  }
+
+  const noteParts: string[] = [];
+  if (outlierDispatches.length > 0) {
+    const first = outlierDispatches[0];
+    noteParts.push(
+      `Numeric variance: ${outlierDispatches.length} wire${outlierDispatches.length === 1 ? '' : 's'} cites ${first.figure} vs multi-wire consensus ${first.consensusFigure}.`
+    );
+  } else if (consensusFigures.length > 0) {
+    const stanceSuffix =
+      stanceAgreement === 'unanimous'
+        ? negCount >= 3
+          ? ' · Unanimous tightening stance'
+          : ' · Unanimous supportive stance'
+        : '';
+    noteParts.push(
+      `Verified consensus across wires: ${consensusFigures.slice(0, 2).join(', ')}${stanceSuffix}.`
+    );
+  }
+
+  if (stanceAgreement === 'contested') {
+    noteParts.push('Contested framing detected across reporting wires.');
+  } else if (stanceAgreement === 'unanimous' && noteParts.length === 0) {
+    noteParts.push(
+      negCount >= 3
+        ? 'Unanimous adverse/tightening stance across reporting wires.'
+        : 'Unanimous supportive/easing stance across reporting wires.'
+    );
+  }
+
+  return {
+    consensusFigures,
+    outlierDispatches,
+    stanceAgreement,
+    summaryNote: noteParts.join(' '),
+  };
 }
 

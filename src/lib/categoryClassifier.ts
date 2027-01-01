@@ -131,7 +131,7 @@ function sanitizeClassifierText(text: string): string {
   return text
     .replace(NON_CINEMA_FILM_REGEX, ' ')
     .replace(NON_TECH_CHIP_REGEX, ' bluechipmarket ')
-    .replace(CORP_DIRECTOR_REGEX, ' corporate_executive ');
+    .replace(CORP_DIRECTOR_REGEX, ' corporateexecutive ');
 }
 
 // ============================================================================
@@ -153,6 +153,8 @@ const DESK_TO_INDEX = new Map<PrimaryDeskCategory, number>(
   DESK_ORDER.map((d, i) => [d, i])
 );
 
+const HASH_BUCKETS = 8192;
+const HASH_MASK = HASH_BUCKETS - 1;
 const MAX_NB_VOCAB = 2400;
 const MAX_TRAINED_KEYS = 4000;
 const NB_SMOOTHING_ALPHA = 0.45;
@@ -162,30 +164,66 @@ const NB_MIN_DOCS_FOR_INFERENCE = 25;
 const NB_BASE_DESK_MASS = DESK_COUNT * NB_SMOOTHING_ALPHA;
 const LOG_DESK_COUNT = Math.log(DESK_COUNT);
 
+const DEDICATED_BEAT_FEED_PREFIXES: readonly string[] = [
+  'mc-',
+  'fe-',
+  'cnbctv18-',
+  'rbi-',
+  'bloomberg-',
+  'ft-',
+];
+
 const DEDICATED_BEAT_FEED_IDS = new Set<string>([
   'mc-results',
   'mc-ipo',
   'mc-buzzing',
-  'cnbctv18-market',
-  'et-stocks',
+  'livemint-markets',
+  'livemint-companies',
+  'livemint-economy',
+  'livemint-politics',
+  'livemint-tech',
+  'livemint-ai',
   'et-markets-top',
+  'et-stocks',
+  'et-economy',
+  'et-companies',
+  'et-tech',
+  'bs-markets',
+  'bs-economy',
+  'bs-companies',
+  'bs-finance',
+  'bs-tech',
+  'cnbctv18-market',
+  'sebi-official',
   'bloomberg-markets',
   'bloomberg-economics',
   'wsj-markets',
+  'wsj-business',
+  'cnbc-global',
+  'cnbc-finance',
+  'cnbc-tech',
   'techcrunch',
   'theverge',
   'arstechnica',
+  'wired',
   'venturebeat-ai',
+  'mit-tech-review',
   'inc42-feed',
   'entrackr',
+  'phys-org',
+  'space-com',
+  'sciencedaily',
   'pib-official',
   'bbc-sport',
   'espn-global',
   'sky-sports',
+  'cricinfo-gnews',
+  'variety-gnews',
+  'hollywood-reporter',
 ]);
 
 const DEDICATED_BEAT_SOURCE_REGEX =
-  /\b(techcrunch|the verge|ars technica|venturebeat|inc42|entrackr|pib official|bbc sport|sky sports|espn|espncricinfo|bloomberg markets|bloomberg economics|wsj markets)\b/i;
+  /\b(techcrunch|the verge|ars technica|wired|venturebeat|mit tech(?:nology)? review|inc42|entrackr|pib official|rbi official|rbi notifications|sebi official|bbc sport|sky sports|espn|espncricinfo|bloomberg markets|bloomberg economics|bloomberg politics|bloomberg tech|wsj markets|wsj business|wsj world|cnbc-tv18|cnbc finance|cnbc tech|cnbc world|variety|hollywood reporter|phys\.org|space\.com|sciencedaily|moneycontrol|livemint markets|livemint companies|livemint economy|livemint politics|livemint tech|livemint ai|livemint industry|et markets|et stocks|et economy|et companies|et corporate|et tech|business standard markets|business standard economy|business standard companies|business standard finance|business standard tech|bs finance|bs tech|financial express markets|financial express economy|financial express industry|fe industry)\b/i;
 
 const NB_STOP_WORDS = new Set<string>([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after',
@@ -202,11 +240,23 @@ const NB_STOP_WORDS = new Set<string>([
   'percent', 'pct', 'tells', 'told', 'asks', 'asked', 'year', 'years', 'day', 'days',
 ]);
 
+const NB_TWO_CHAR_STOP = new Set<string>([
+  'in', 'on', 'of', 'to', 'is', 'as', 'by', 'at', 'or', 'an', 'be', 'do', 'if',
+  'no', 'so', 'up', 'we', 'me', 'my', 'he', 'go', 'vs', 'am',
+]);
+
 const NB_STORAGE_KEY = 'live_wire_nb_priors_v1';
 const NB_PERSIST_MAX_TOKENS = 450;
 const NB_PERSIST_DOC_STEP = 20;
 const NB_PERSIST_DEBOUNCE_MS = 4000;
 
+// Flat zero-pruning 8192 x 9 Float32Array hashed weight table (~288 KB, zero GC)
+const nbHashedCounts = new Float32Array(HASH_BUCKETS * DESK_COUNT);
+const nbHashedDeskTotals = new Float64Array(DESK_COUNT).fill(NB_BASE_DESK_MASS);
+const nbBucketActive = new Uint8Array(HASH_BUCKETS);
+let nbActiveBucketCount = 0;
+
+// Bounded exact-token prior map kept solely for compact cross-reload/worker persistence
 const nbTokenCounts = new Map<string, Float64Array>();
 const nbDeskTotals = new Float64Array(DESK_COUNT).fill(NB_BASE_DESK_MASS);
 const nbDocCounts = new Float64Array(DESK_COUNT).fill(1);
@@ -215,6 +265,54 @@ let nbTotalTrainedDocs = 0;
 let nbDocsSinceDecay = 0;
 let nbDocsSincePersist = 0;
 let nbPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+export type ClassifierPpmiExpander = (
+  tokens: string[]
+) => { token: string; weight: number }[];
+
+let classifierPpmiExpander: ClassifierPpmiExpander | null = null;
+
+/**
+ * Connects the live PPMI semantic co-occurrence graph into classification
+ * via dependency injection (zero circular imports).
+ */
+export function registerClassifierPpmiExpander(fn: ClassifierPpmiExpander | null): void {
+  classifierPpmiExpander = fn;
+}
+
+function fnv1aHash(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) & HASH_MASK;
+}
+
+function seedHashedTableFromTokenMap(): void {
+  nbHashedCounts.fill(0);
+  nbHashedDeskTotals.fill(NB_BASE_DESK_MASS);
+  nbBucketActive.fill(0);
+  nbActiveBucketCount = 0;
+
+  for (const [key, vec] of nbTokenCounts.entries()) {
+    const bucket = fnv1aHash(key);
+    const base = bucket * DESK_COUNT;
+    let added = false;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const v = vec[c];
+      if (v > 0) {
+        nbHashedCounts[base + c] += v;
+        nbHashedDeskTotals[c] += v;
+        added = true;
+      }
+    }
+    if (added && nbBucketActive[bucket] === 0) {
+      nbBucketActive[bucket] = 1;
+      nbActiveBucketCount++;
+    }
+  }
+}
 
 function canUseNbLocalStorage(): boolean {
   try {
@@ -281,6 +379,7 @@ function hydrateNbPriorsFromLocalStorage(): void {
         }
       }
     }
+    seedHashedTableFromTokenMap();
   } catch {
     // Ignore corrupt or blocked localStorage
   }
@@ -388,6 +487,7 @@ export function hydrateNbPriorsSnapshot(snapshot?: SerializedNbPriorsSnapshot | 
     }
   }
   nbTotalTrainedDocs = Math.floor(snapshot.totalTrainedDocs);
+  seedHashedTableFromTokenMap();
 }
 
 function flushNbPriorsToLocalStorage(): void {
@@ -426,42 +526,121 @@ export function getNaiveBayesTrainedDocCount(): number {
   return nbTotalTrainedDocs;
 }
 
-function tokenizeNbText(text: string, maxTokens: number): string[] {
+interface NbToken {
+  token: string;
+  isCapitalized: boolean;
+}
+
+interface NbWeightedFeature {
+  key: string;
+  bucket: number;
+  weight: number;
+  persistExact: boolean;
+}
+
+interface ExtractedNbFeatureSet {
+  features: NbWeightedFeature[];
+  titleTokenStrings: string[];
+}
+
+function tokenizeNbText(text: string, maxTokens: number): NbToken[] {
   if (!text) return [];
-  const cleaned = text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+  const normalized = text
+    .replace(/\bM&A\b/gi, 'MNA')
+    .replace(/\bF&O\b/gi, 'FNO')
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned) return [];
-  const raw = cleaned.split(' ');
-  const out: string[] = [];
+  if (!normalized) return [];
+  const raw = normalized.split(' ');
+  const out: NbToken[] = [];
   for (let i = 0; i < raw.length && out.length < maxTokens; i++) {
-    const tok = raw[i];
-    if (tok.length < 3 || NB_STOP_WORDS.has(tok)) continue;
-    if (/^\d+$/.test(tok)) continue;
-    out.push(tok);
+    const rawTok = raw[i];
+    if (!rawTok) continue;
+    const lower = rawTok.toLowerCase();
+    if (/^\d+$/.test(lower)) continue;
+
+    if (lower.length < 2) continue;
+    if (lower.length === 2) {
+      const isUpper2 =
+        rawTok === rawTok.toUpperCase() &&
+        /[A-Z]/.test(rawTok) &&
+        !NB_TWO_CHAR_STOP.has(lower);
+      const isQuarterOrF1 =
+        lower === 'q1' || lower === 'q2' || lower === 'q3' || lower === 'q4' || lower === 'f1';
+      if (!isUpper2 && !isQuarterOrF1) continue;
+    } else if (NB_STOP_WORDS.has(lower)) {
+      continue;
+    }
+
+    const ch0 = rawTok.charCodeAt(0);
+    const isCapitalized = ch0 >= 65 && ch0 <= 90;
+    out.push({ token: lower, isCapitalized });
   }
   return out;
 }
 
-function extractNbFeatures(cleanTitle: string, cleanSummary: string): string[] {
+function pushFeature(
+  features: NbWeightedFeature[],
+  key: string,
+  weight: number,
+  persistExact: boolean
+): void {
+  features.push({
+    key,
+    bucket: fnv1aHash(key),
+    weight,
+    persistExact,
+  });
+}
+
+function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedNbFeatureSet {
   const titleTokens = tokenizeNbText(cleanTitle, 20);
   const summaryTokens = tokenizeNbText(cleanSummary, 24);
-  const features: string[] = [];
+  const features: NbWeightedFeature[] = [];
+  const titleTokenStrings: string[] = new Array(titleTokens.length);
+  const seenMorph = new Set<string>();
 
-  // 2x title unigram repetition vs 1x summary unigrams + adjacent title bigrams
   for (let i = 0; i < titleTokens.length; i++) {
-    const t = titleTokens[i];
-    features.push(t, t);
+    const cur = titleTokens[i];
+    const t = cur.token;
+    titleTokenStrings[i] = t;
+
+    // Title unigrams (weight 2.2)
+    pushFeature(features, t, 2.2, true);
+
     if (i + 1 < titleTokens.length) {
-      features.push(`${t}_${titleTokens[i + 1]}`);
+      const nextTok = titleTokens[i + 1].token;
+      // Adjacent title word bigrams w1_w2 (weight 2.5)
+      pushFeature(features, `${t}_${nextTok}`, 2.5, true);
+      // Right-hand head-noun context frames *_w2 when w1 is capitalized (weight 1.6)
+      if (cur.isCapitalized) {
+        pushFeature(features, `*_${nextTok}`, 1.6, true);
+      }
+    }
+
+    // FastText-style prefix/suffix char 4-grams for words length >= 6 (weight 0.55)
+    if (t.length >= 6 && !seenMorph.has(t)) {
+      seenMorph.add(t);
+      pushFeature(features, `^${t.slice(0, 4)}`, 0.55, false);
+      pushFeature(features, `${t.slice(-4)}$`, 0.55, false);
     }
   }
+
+  let summaryMorphCount = 0;
   for (let i = 0; i < summaryTokens.length; i++) {
-    features.push(summaryTokens[i]);
+    const t = summaryTokens[i].token;
+    // Summary unigrams (weight 1.0)
+    pushFeature(features, t, 1.0, true);
+    if (summaryMorphCount < 6 && t.length >= 6 && !seenMorph.has(t)) {
+      seenMorph.add(t);
+      summaryMorphCount++;
+      pushFeature(features, `^${t.slice(0, 4)}`, 0.55, false);
+      pushFeature(features, `${t.slice(-4)}$`, 0.55, false);
+    }
   }
-  return features;
+
+  return { features, titleTokenStrings };
 }
 
 const NB_PRUNE_BATCH = 300;
@@ -488,23 +667,63 @@ function pruneLowestMassNbTokens(): void {
 }
 
 function applyNbExponentialDecay(): void {
+  for (let i = 0; i < nbHashedCounts.length; i++) {
+    nbHashedCounts[i] *= NB_DECAY_FACTOR;
+  }
+  for (let c = 0; c < DESK_COUNT; c++) {
+    nbHashedDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbHashedDeskTotals[c] * NB_DECAY_FACTOR);
+    nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] * NB_DECAY_FACTOR);
+    nbDocCounts[c] = Math.max(1, nbDocCounts[c] * NB_DECAY_FACTOR);
+  }
   for (const vec of nbTokenCounts.values()) {
     for (let c = 0; c < DESK_COUNT; c++) {
       vec[c] *= NB_DECAY_FACTOR;
     }
   }
-  for (let c = 0; c < DESK_COUNT; c++) {
-    nbDeskTotals[c] = Math.max(NB_BASE_DESK_MASS, nbDeskTotals[c] * NB_DECAY_FACTOR);
-    nbDocCounts[c] = Math.max(1, nbDocCounts[c] * NB_DECAY_FACTOR);
+}
+
+function accumulateFeaturesIntoLearner(
+  features: NbWeightedFeature[],
+  deskIdx: number,
+  sampleWeight: number
+): void {
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    const w = feat.weight * sampleWeight;
+    if (w <= 0) continue;
+
+    // 1. Zero-pruning flat Float32Array hashed brain (primary learner)
+    const base = feat.bucket * DESK_COUNT;
+    nbHashedCounts[base + deskIdx] += w;
+    nbHashedDeskTotals[deskIdx] += w;
+    if (nbBucketActive[feat.bucket] === 0) {
+      nbBucketActive[feat.bucket] = 1;
+      nbActiveBucketCount++;
+    }
+
+    // 2. Bounded exact-token prior map for compact localStorage/worker snapshot sync
+    if (feat.persistExact) {
+      let counts = nbTokenCounts.get(feat.key);
+      if (!counts) {
+        if (nbTokenCounts.size >= MAX_NB_VOCAB) {
+          pruneLowestMassNbTokens();
+        }
+        counts = new Float64Array(DESK_COUNT);
+        nbTokenCounts.set(feat.key, counts);
+      }
+      counts[deskIdx] += w;
+      nbDeskTotals[deskIdx] += w;
+    }
   }
 }
 
 function trainOnlineNbExample(
   rawTitle: string,
-  features: string[],
-  desk: PrimaryDeskCategory
+  extracted: ExtractedNbFeatureSet,
+  desk: PrimaryDeskCategory,
+  sampleWeight = 1.0
 ): void {
-  if (!rawTitle || features.length === 0) return;
+  if (!rawTitle || extracted.features.length === 0 || sampleWeight <= 0) return;
   const dedupKey = rawTitle.slice(0, 72).toLowerCase();
   if (!dedupKey || trainedItemKeys.has(dedupKey)) return;
 
@@ -517,21 +736,9 @@ function trainOnlineNbExample(
   }
   trainedItemKeys.add(dedupKey);
 
-  for (let i = 0; i < features.length; i++) {
-    const f = features[i];
-    let counts = nbTokenCounts.get(f);
-    if (!counts) {
-      if (nbTokenCounts.size >= MAX_NB_VOCAB) {
-        pruneLowestMassNbTokens();
-      }
-      counts = new Float64Array(DESK_COUNT);
-      nbTokenCounts.set(f, counts);
-    }
-    counts[deskIdx] += 1;
-    nbDeskTotals[deskIdx] += 1;
-  }
+  accumulateFeaturesIntoLearner(extracted.features, deskIdx, sampleWeight);
 
-  nbDocCounts[deskIdx] += 1;
+  nbDocCounts[deskIdx] += sampleWeight;
   nbTotalTrainedDocs += 1;
   nbDocsSinceDecay += 1;
   nbDocsSincePersist += 1;
@@ -544,8 +751,8 @@ function trainOnlineNbExample(
 }
 
 /**
- * Reinforces the Online Multinomial Naive Bayes model from explicit user
- * feedback (reads, dwell, bookmarks) and schedules a main-thread snapshot save.
+ * Reinforces the Online Feature-Hashed Learner from explicit user feedback
+ * (reads, dwell, bookmarks) and schedules a main-thread snapshot save.
  */
 export function reinforceCategoryClassifier(
   title: string,
@@ -565,23 +772,11 @@ export function reinforceCategoryClassifier(
 
   const cleanTitle = sanitizeClassifierText(title.trim());
   const cleanSummary = sanitizeClassifierText((summary || '').trim());
-  const features = extractNbFeatures(cleanTitle, cleanSummary);
-  if (features.length === 0) return;
+  const extracted = extractNbFeatures(cleanTitle, cleanSummary);
+  if (extracted.features.length === 0) return;
 
   const w = Math.max(0.25, Math.min(3.0, Number.isFinite(boostWeight) ? boostWeight : 1.5));
-  for (let i = 0; i < features.length; i++) {
-    const f = features[i];
-    let counts = nbTokenCounts.get(f);
-    if (!counts) {
-      if (nbTokenCounts.size >= MAX_NB_VOCAB) {
-        pruneLowestMassNbTokens();
-      }
-      counts = new Float64Array(DESK_COUNT);
-      nbTokenCounts.set(f, counts);
-    }
-    counts[deskIdx] += w;
-    nbDeskTotals[deskIdx] += w;
-  }
+  accumulateFeaturesIntoLearner(extracted.features, deskIdx, w);
 
   nbDocCounts[deskIdx] += w;
   nbTotalTrainedDocs += 1;
@@ -590,12 +785,13 @@ export function reinforceCategoryClassifier(
 }
 
 function scoreOnlineNaiveBayes(
-  features: string[]
-): { probs: Float64Array; confidence: number } | null {
+  extracted: ExtractedNbFeatureSet
+): { probs: Float64Array; confidence: number; topProb: number } | null {
+  const { features, titleTokenStrings } = extracted;
   if (nbTotalTrainedDocs < NB_MIN_DOCS_FOR_INFERENCE || features.length === 0) {
     return null;
   }
-  const vocabSize = Math.max(1, nbTokenCounts.size);
+  const vocabSize = Math.max(256, Math.min(HASH_BUCKETS, Math.max(nbActiveBucketCount, nbTokenCounts.size)));
   let totalDocs = 0;
   for (let c = 0; c < DESK_COUNT; c++) {
     totalDocs += nbDocCounts[c];
@@ -607,14 +803,46 @@ function scoreOnlineNaiveBayes(
 
   for (let c = 0; c < DESK_COUNT; c++) {
     logProb[c] = Math.log((nbDocCounts[c] + 1) / (totalDocs + DESK_COUNT));
-    logDenom[c] = Math.log(nbDeskTotals[c] + alphaVocab);
+    logDenom[c] = Math.log(nbHashedDeskTotals[c] + alphaVocab);
   }
 
+  let unseenTitleCount = 0;
+  const titleCount = titleTokenStrings.length;
   for (let i = 0; i < features.length; i++) {
-    const counts = nbTokenCounts.get(features[i]);
-    if (!counts) continue;
+    const feat = features[i];
+    const isActive = nbBucketActive[feat.bucket] === 1;
+    if (!isActive) {
+      if (feat.weight === 2.2) {
+        unseenTitleCount++;
+      }
+      continue;
+    }
+    const base = feat.bucket * DESK_COUNT;
+    const fw = feat.weight;
     for (let c = 0; c < DESK_COUNT; c++) {
-      logProb[c] += Math.log(counts[c] + NB_SMOOTHING_ALPHA) - logDenom[c];
+      logProb[c] += fw * (Math.log(nbHashedCounts[base + c] + NB_SMOOTHING_ALPHA) - logDenom[c]);
+    }
+  }
+
+  // 1-hop live PPMI semantic neighborhood expansion for short or sparse headlines (0.45x weight)
+  if (
+    classifierPpmiExpander &&
+    titleCount > 0 &&
+    (titleCount <= 8 || unseenTitleCount >= 1)
+  ) {
+    const expanded = classifierPpmiExpander(titleTokenStrings);
+    if (expanded && expanded.length > 0) {
+      for (let i = 0; i < expanded.length; i++) {
+        const exp = expanded[i];
+        if (!exp || !exp.token || exp.weight <= 0) continue;
+        const bucket = fnv1aHash(exp.token);
+        if (nbBucketActive[bucket] === 0) continue;
+        const base = bucket * DESK_COUNT;
+        const fw = exp.weight * 0.45;
+        for (let c = 0; c < DESK_COUNT; c++) {
+          logProb[c] += fw * (Math.log(nbHashedCounts[base + c] + NB_SMOOTHING_ALPHA) - logDenom[c]);
+        }
+      }
     }
   }
 
@@ -632,22 +860,29 @@ function scoreOnlineNaiveBayes(
   }
 
   let entropy = 0;
+  let topProb = 0;
   const invSum = sumExp > 0 ? 1 / sumExp : 1 / DESK_COUNT;
   for (let c = 0; c < DESK_COUNT; c++) {
     const p = sumExp > 0 ? probs[c] * invSum : 1 / DESK_COUNT;
     probs[c] = p;
+    if (p > topProb) topProb = p;
     if (p > 1e-12) {
       entropy -= p * Math.log(p);
     }
   }
 
   const confidence = Math.max(0, Math.min(1, 1 - entropy / LOG_DESK_COUNT));
-  return { probs, confidence };
+  return { probs, confidence, topProb };
 }
 
 function isDedicatedBeatSubFeed(feedId: string, source: string, baseline?: PrimaryDeskCategory): boolean {
   if (!baseline) return false;
-  if (feedId && DEDICATED_BEAT_FEED_IDS.has(feedId)) return true;
+  if (feedId) {
+    if (DEDICATED_BEAT_FEED_IDS.has(feedId)) return true;
+    for (let i = 0; i < DEDICATED_BEAT_FEED_PREFIXES.length; i++) {
+      if (feedId.startsWith(DEDICATED_BEAT_FEED_PREFIXES[i])) return true;
+    }
+  }
   if (source && DEDICATED_BEAT_SOURCE_REGEX.test(source)) return true;
   return false;
 }
@@ -858,17 +1093,25 @@ export function classifyStoryCategory(
 
   const nbFeatures = extractNbFeatures(cleanTitle, cleanSummary);
 
-  // Bayesian Log-Posterior Inference (fused onto scores BEFORE final winner check; respects all hard vetoes)
+  // Bayesian Log-Posterior Inference (decisive authority scaling smoothly 5.5 -> 10.5 as brain matures)
   const nbResult = scoreOnlineNaiveBayes(nbFeatures);
+  let nbTopCat: PrimaryDeskCategory = priorTopCat;
+  let nbTopProb = 0;
   if (nbResult) {
-    const { probs, confidence } = nbResult;
-    const scale = confidence * 5.5;
+    const { probs, confidence, topProb } = nbResult;
+    nbTopProb = topProb;
+    const maturityT = Math.max(0, Math.min(1, (nbTotalTrainedDocs - 25) / (120 - 25)));
+    const maxAuthority = nbTotalTrainedDocs >= 120 ? 10.5 : 5.5 + maturityT * 5.0;
+    const scale = confidence * maxAuthority;
     const blockEntSports = (hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic;
     const combinedClean = `${cleanTitle} ${cleanSummary}`;
     const hasSportsCue = SPORTS_STRONG_REGEX.test(combinedClean);
     const hasScienceCue = SCIENCE_STRONG_REGEX.test(combinedClean);
     for (let c = 0; c < DESK_COUNT; c++) {
       const cat = DESK_ORDER[c];
+      if (probs[c] === topProb) {
+        nbTopCat = cat;
+      }
       if (blockEntSports && (cat === 'entertainment' || cat === 'sports')) continue;
       if (priorTopScore >= 5.0 && cat === 'sports' && !hasSportsCue) continue;
       if (priorTopScore >= 5.0 && cat === 'science' && !hasScienceCue) continue;
@@ -878,16 +1121,25 @@ export function classifyStoryCategory(
     }
   }
 
-  // Self-Supervised Teacher Gate (trains on unambiguous ground-truth dispatches only)
+  // Two-Stage Self-Supervised Teacher Gate + Online EM Pseudo-Labeling
   const hasConflictVeto = hasPoliticalVeto || hasCrimeVeto || hasForeignNeighborNoIndia;
   if (allowHardLock && isDedicatedBeatSubFeed(feedId, source, baseline) && !hasConflictVeto) {
-    trainOnlineNbExample(title, nbFeatures, baseline!);
+    trainOnlineNbExample(title, nbFeatures, baseline!, 1.0);
   } else if (
     priorTopScore >= 6.0 &&
     priorSecondScore <= 1.0 &&
     !hasConflictVeto
   ) {
-    trainOnlineNbExample(title, nbFeatures, priorTopCat);
+    trainOnlineNbExample(title, nbFeatures, priorTopCat, 1.0);
+  } else if (
+    nbResult &&
+    nbResult.confidence >= 0.74 &&
+    nbTopProb >= 0.82 &&
+    !hasConflictVeto &&
+    !(isBoxOfficeReport && nbTopCat === 'india_markets') &&
+    !(hasForeignNeighborNoIndia && nbTopCat === 'india')
+  ) {
+    trainOnlineNbExample(title, nbFeatures, nbTopCat, 0.5);
   }
 
   // Determine highest scoring category
@@ -936,9 +1188,41 @@ export function trainCategoryClassifierBatch(
   }>
 ): void {
   if (!items || items.length === 0) return;
+
+  // Pass 1A: dedicated single-beat / hard-locked ground-truth feeds teach the hashed brain first
+  const remaining: typeof items = [];
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     if (!it.title) continue;
+    const fid = (it.feedId || '').trim();
+    const src = (it.source || '').trim();
+    const isHardLocked =
+      (fid !== '' && HARD_LOCKED_FEED_IDS.has(fid)) ||
+      HARD_LOCKED_SOURCE_MAP.some((r) => r.pattern.test(src));
+    const isDedicated =
+      isHardLocked ||
+      (fid !== '' &&
+        (DEDICATED_BEAT_FEED_IDS.has(fid) ||
+          DEDICATED_BEAT_FEED_PREFIXES.some((p) => fid.startsWith(p)))) ||
+      (src !== '' && DEDICATED_BEAT_SOURCE_REGEX.test(src));
+
+    if (isDedicated) {
+      classifyStoryCategory({
+        title: it.title,
+        summary: it.summary,
+        defaultCat: it.category,
+        source: it.source,
+        feedId: it.feedId,
+        isLockedFeed: true,
+      });
+    } else {
+      remaining.push(it);
+    }
+  }
+
+  // Pass 1B: remaining authoritative items train via strong margins or high-confidence Online EM
+  for (let i = 0; i < remaining.length; i++) {
+    const it = remaining[i];
     classifyStoryCategory({
       title: it.title,
       summary: it.summary,

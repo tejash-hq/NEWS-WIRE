@@ -1,14 +1,27 @@
 import { NewsItem, NewsCategory, UrgencyLevel, ClusteredSource, SignalTag } from '../types.js';
-import { classifyStoryCategory, getNaiveBayesTrainedDocCount, trainCategoryClassifierBatch } from './categoryClassifier.js';
+import {
+  classifyStoryCategory,
+  getNaiveBayesTrainedDocCount,
+  trainCategoryClassifierBatch,
+  registerClassifierPpmiExpander,
+} from './categoryClassifier.js';
 import {
   registerBrainCanonicalKeyFn,
   observeClustersForScoopLedger,
   getLatestPpmiGraph,
   expandTokensViaPpmi,
   computeDeskRegimePulse,
+  getPublisherAutonomousTrustScore,
+  findNarrativeArcForStory,
+  extractSaoEventTuple,
+  verifyClusterConsensus,
+  predictDownstreamRipples,
 } from './livingBrainEngine.js';
 
 registerBrainCanonicalKeyFn((source) => getPublisherMeta(source).canonicalKey);
+registerClassifierPpmiExpander((tokens) =>
+  expandTokensViaPpmi(tokens, getLatestPpmiGraph(), 5)
+);
 
 // Strict English-only script gatekeeper: rejects Devanagari (Hindi), Indic, Arabic, and CJK scripts
 export const NON_ENGLISH_SCRIPT_REGEX = /[\u0900-\u097F\u0980-\u0DFF\u0600-\u06FF\u4E00-\u9FFF]/;
@@ -1598,16 +1611,30 @@ interface CachedItemIntelligence {
   extractedFigures: string[];
   baseSearchText: string;
   nbMatureAtCache: boolean;
+  nbDocsAtCache: number;
+  ppmiBuiltAtCache: number;
 }
 
 const MAX_ITEM_INTEL_CACHE = 10000;
 const itemIntelCache = new Map<string, CachedItemIntelligence>();
 
-function getOrComputeItemIntelligence(item: NewsItem): CachedItemIntelligence {
+function getOrComputeItemIntelligence(
+  item: NewsItem,
+  reevalAmbiguous = false
+): CachedItemIntelligence {
   const cacheKey = `${item.id}::${item.title}`;
   const cached = itemIntelCache.get(cacheKey);
-  const nbMatureNow = getNaiveBayesTrainedDocCount() >= 40;
-  if (cached && !(item.isGoogleNews && !cached.nbMatureAtCache && nbMatureNow)) {
+  const nbDocsNow = getNaiveBayesTrainedDocCount();
+  const nbMatureNow = nbDocsNow >= 40;
+  const ppmiBuiltAtNow = getLatestPpmiGraph()?.builtAtMs ?? 0;
+  const shouldReeval =
+    Boolean(cached) &&
+    ((item.isGoogleNews && !cached!.nbMatureAtCache && nbMatureNow) ||
+      (reevalAmbiguous && cached!.nbDocsAtCache < nbDocsNow) ||
+      (item.isGoogleNews &&
+        ppmiBuiltAtNow > 0 &&
+        cached!.ppmiBuiltAtCache !== ppmiBuiltAtNow));
+  if (cached && !shouldReeval) {
     // Refresh LRU recency
     itemIntelCache.delete(cacheKey);
     itemIntelCache.set(cacheKey, cached);
@@ -1663,6 +1690,8 @@ function getOrComputeItemIntelligence(item: NewsItem): CachedItemIntelligence {
     extractedFigures,
     baseSearchText,
     nbMatureAtCache: nbMatureNow,
+    nbDocsAtCache: nbDocsNow,
+    ppmiBuiltAtCache: ppmiBuiltAtNow,
   };
 
   if (itemIntelCache.size >= MAX_ITEM_INTEL_CACHE) {
@@ -1700,7 +1729,8 @@ export function processNewsRiver(
   const fallbackNowMs = Date.now();
   const skipClustering = Boolean(options?.skipClustering);
 
-  // Warm-train Online Naive Bayes on authoritative items before classifying ambiguous wires
+  // Pass 1: warm-train the feature-hashed learner across single-beat & authoritative items FIRST
+  let pass1LearnedDocs = 0;
   if (!skipClustering && items.length > 0) {
     const authBatch: Array<{
       title: string;
@@ -1720,9 +1750,12 @@ export function processNewsRiver(
       }
     }
     if (authBatch.length > 0) {
+      const beforeDocs = getNaiveBayesTrainedDocCount();
       trainCategoryClassifierBatch(authBatch);
+      pass1LearnedDocs = Math.max(0, getNaiveBayesTrainedDocCount() - beforeDocs);
     }
   }
+  const reevalAmbiguousNow = pass1LearnedDocs > 0;
 
   const normalized = items
     .filter((item) => {
@@ -1733,7 +1766,7 @@ export function processNewsRiver(
       return !mutedSet.has(pubKey) && !mutedSet.has(lowerSrc);
     })
     .map((item) => {
-      const intel = getOrComputeItemIntelligence(item);
+      const intel = getOrComputeItemIntelligence(item, reevalAmbiguousNow);
       return {
         intel,
         pubMs: intel.pubMs,
@@ -2004,10 +2037,12 @@ export function processNewsRiver(
       const hasQuantFigure = Boolean(
         finalized.extractedFigures && finalized.extractedFigures.length > 0
       );
+      const publisherTrust = getPublisherAutonomousTrustScore(finalized.source);
       if (
         finalized.urgency === 'standard' &&
         meanAnchorIdf >= 4.2 &&
-        (hasQuantFigure || velocity.velocityWiresCount >= 2)
+        (hasQuantFigure || velocity.velocityWiresCount >= 2) &&
+        (publisherTrust >= 0.52 || velocity.velocityWiresCount >= 2)
       ) {
         finalized.urgency = 'developing';
       }
@@ -2063,7 +2098,7 @@ export function buildDeterministicBrief(
   const totalOutlets = item.velocityWiresCount || 1 + altSources.length;
   const corroboratingOutlets = [item.source, ...altSources.map((c) => c.source)];
 
-  const corroborationSummary = item.isSurge
+  let corroborationSummary = item.isSurge
     ? `HIGH-VELOCITY SURGE: Corroborated by ${totalOutlets} wires within ${
         item.surgeWindowMinutes || 1
       } minute${(item.surgeWindowMinutes || 1) === 1 ? '' : 's'} (${corroboratingOutlets
@@ -2077,6 +2112,21 @@ export function buildDeterministicBrief(
       }).`
     : `Single-source wire dispatch from ${item.source}${item.isGoogleNews ? ' via Google News aggregation' : ' direct RSS feed'}.`;
 
+  if (totalOutlets >= 2) {
+    const consensusEntries = [
+      { source: item.source, title: item.title, summary: item.summary },
+      ...altSources.map((src) => ({ source: src.source, title: src.title })),
+    ];
+    const consensus = verifyClusterConsensus(
+      consensusEntries,
+      extractMacroFigures,
+      (source) => getPublisherMeta(source).canonicalKey
+    );
+    if (consensus.summaryNote) {
+      corroborationSummary = `${corroborationSummary} ${consensus.summaryNote}`;
+    }
+  }
+
   const watchlistHits = item.matchedWatchlist || [];
   let signalReason = 'Routine chronological wire dispatch.';
   if (item.isSurge) {
@@ -2089,6 +2139,32 @@ export function buildDeterministicBrief(
     signalReason = 'Active policy, corporate, macro, or breaking wire signal.';
   } else if (watchlistHits.length > 0) {
     signalReason = `Matched active desk watchlist terms: ${watchlistHits.join(', ')}.`;
+  }
+
+  const sao = extractSaoEventTuple(item.title);
+  if (
+    sao &&
+    sao.actor &&
+    sao.target &&
+    signalReason === 'Routine chronological wire dispatch.'
+  ) {
+    signalReason = `Structured dispatch (${sao.actor} -> ${sao.actionVerb.toUpperCase()} -> ${sao.target}).`;
+  }
+
+  const arc = findNarrativeArcForStory(item);
+  if (
+    arc &&
+    (arc.daySpanCount >= 2 || arc.totalClustersLinked >= 2 || arc.phase !== 'EMERGING')
+  ) {
+    signalReason = `[ARC · DAY ${arc.daySpanCount} · ${arc.phase.replace('_', ' ')}] ${signalReason}`;
+  }
+
+  const rippleAnchors = extractAnchorTokens(item.title);
+  if (rippleAnchors.size > 0) {
+    const ripples = predictDownstreamRipples(Array.from(rippleAnchors), 3);
+    if (ripples.length > 0) {
+      signalReason = `${signalReason} · Causal ripple watch: ${ripples.map((r) => r.targetTerm).join(' -> ')}`;
+    }
   }
 
   const extractedBullets =
