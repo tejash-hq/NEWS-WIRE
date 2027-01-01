@@ -903,17 +903,39 @@ async function fetchXmlWithTimeout(
   }
 }
 
-function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceName: string; cleanTitle: string } {
+const RAW_URL_SOURCE_REGEX = /^https?:\/\//i;
+const BARE_DOMAIN_SOURCE_REGEX = /^[a-z0-9.-]+\.[a-z]{2,6}(?:\/.*)?$/i;
+
+function normalizeRawDomainSource(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/.*$/, '')
+    .trim();
+}
+
+function extractRssSourceName(
+  rawItem: any,
+  fallbackSource: string
+): { sourceName: string; cleanTitle: string; isRawUrlSource: boolean } {
   let cleanTitle = cleanText(rawItem.title || '');
   let sourceName = fallbackSource;
+  let isRawUrlSource = false;
 
   const rssSource = rawItem.rssSource ?? rawItem.source;
   if (typeof rssSource === 'string' && rssSource.trim()) {
     sourceName = cleanText(rssSource);
+    if (RAW_URL_SOURCE_REGEX.test(sourceName)) {
+      isRawUrlSource = true;
+    }
   } else if (rssSource && typeof rssSource === 'object') {
     const extracted = rssSource._ || rssSource['#text'] || rssSource.title || '';
     if (typeof extracted === 'string' && extracted.trim()) {
       sourceName = cleanText(extracted);
+      if (RAW_URL_SOURCE_REGEX.test(sourceName)) {
+        isRawUrlSource = true;
+      }
     }
   }
 
@@ -923,12 +945,22 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
     if (possiblePub.length >= 2 && possiblePub.length <= 60) {
       if (!sourceName || sourceName === fallbackSource || sourceName.toLowerCase().startsWith('google news')) {
         sourceName = possiblePub;
+        if (RAW_URL_SOURCE_REGEX.test(sourceName)) {
+          isRawUrlSource = true;
+        }
       }
       cleanTitle = cleanTitle.slice(0, dashIdx).trim();
     }
   }
 
-  const resolvedSource = sourceName || fallbackSource;
+  let resolvedSource = sourceName || fallbackSource;
+  if (RAW_URL_SOURCE_REGEX.test(resolvedSource)) {
+    isRawUrlSource = true;
+    resolvedSource = normalizeRawDomainSource(resolvedSource) || fallbackSource;
+  } else if (BARE_DOMAIN_SOURCE_REGEX.test(resolvedSource)) {
+    resolvedSource = normalizeRawDomainSource(resolvedSource) || fallbackSource;
+  }
+
   const pipeIdx = cleanTitle.lastIndexOf(' | ');
   if (pipeIdx > 12) {
     const possiblePipePub = cleanTitle.slice(pipeIdx + 3).trim();
@@ -954,7 +986,7 @@ function extractRssSourceName(rawItem: any, fallbackSource: string): { sourceNam
     }
   }
 
-  return { sourceName: resolvedSource, cleanTitle };
+  return { sourceName: resolvedSource, cleanTitle, isRawUrlSource };
 }
 
 function getRawRssItemTimestampMs(rawItem: any): number | null {
@@ -1009,7 +1041,14 @@ export function parseRssItemsToNews(
     if (!item.title) continue;
     if (NON_ENGLISH_SCRIPT_REGEX.test(String(item.title))) continue;
 
-    let { sourceName, cleanTitle } = extractRssSourceName(item, feedConfig.defaultSource);
+    let { sourceName, cleanTitle, isRawUrlSource } = extractRssSourceName(
+      item,
+      feedConfig.defaultSource
+    );
+    // Authentic Google News publishers provide a registered publication name, never a raw http(s) URL
+    if ((isGoogleAggregated || feedConfig.isGoogleNews) && isRawUrlSource) {
+      continue;
+    }
     let titleWordCount = cleanTitle ? cleanTitle.trim().split(/\s+/).filter(Boolean).length : 0;
 
     // Enrich statutory central-bank/regulator short titles (e.g. circular code only) from description

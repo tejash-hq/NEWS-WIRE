@@ -59,7 +59,19 @@ const ROUTINE_MICRO_FILING_REGEX =
   /\b(loss\s+of\s+share\s+certificates?|duplicate\s+share\s+certificates?|issue\s+of\s+duplicate\s+share|closure\s+of\s+trading\s+window|trading\s+window\s+closure|intimation\s+of\s+board\s+meeting|outcome\s+of\s+board\s+meeting|postal\s+ballot\s+notice|scrutinizer'?s?\s+report|corrigendum\s+to\s+notice|newspaper\s+(?:publication|advertisement)|reg(?:ulation|\.)?\s*30\b|reg(?:ulation|\.)?\s*39\s*\(3\)|investor\s+presentation|earnings\s+call\s+transcript|schedule\s+of\s+analyst|analyst\s*\/?\s*institutional\s+investor\s+meet|esop\s+allotment|allotment\s+of\s+esop|record\s+date\s+intimation|agm\s*\/?\s*egm\s+notice|compliance\s+certificate|secretarial\s+compliance|shareholding\s+pattern|statement\s+of\s+deviation|related\s+party\s+transactions?)\b/i;
 
 const BLOCKED_NON_AUTHENTIC_SOURCE_REGEX =
-  /\b(hacker\s+news|hnrss|reddit|slashdot|quora|medium|substack|pinkvilla|bollywood\s+hungama|bollywoodhungama|bollywoodlife|bollywoodshaadis|etimes|bombay\s+times|ht\s+city|news18\s+showsha|showsha|koimoi|filmfare|filmibeat|tellychakkar|telly\s+updates|india\s+forums|zoom(?:\s+tv)?|spotboye|lehren|instant\s+bollywood|viral\s+bhayani|manav\s+manglani|galatta|behindwoods|indiaglitz|cinejosh|mirchi9|greatandhra|gulte|tupaki|123telugu|tollywood\.net|ottplay|masala\.com|mensxp|idiva|scoopwhoop|hauterrfly|popxo|curly\s+tales|missmalini|tmz|page\s+six|daily\s+mail|dailymail|the\s+sun|the\s+mirror|daily\s+mirror|daily\s+star|daily\s+express|metro\.co\.uk|ok!\s*magazine|us\s+weekly|in\s+touch\s+weekly|life\s*&\s*style|star\s+magazine|national\s+enquirer|e!\s*online|e!\s*news|people(?:\s+magazine)?|just\s+jared|perez\s+hilton|perezhilton|radaronline|mediatakeout|the\s+shade\s+room|deuxmoi|popcrave|pop\s+base|buzzfeed|bored\s+panda|ladbible|unilad|cheezburger|screenrant|cbr|collider|we\s+got\s+this\s+covered|giant\s+freakin\s+robot|inside\s+the\s+magic|dexerto|sportskeeda|essentiallysports|soapcentral|cheatsheet|nicki\s+swift|the\s+list|looper|hello!\s*magazine|grazia|cosmopolitan|glamour|elle|teen\s+vogue|republic\s+world|dailyhunt|newscord|msn|aol|newsbreak|smartnews|flipboard|inshorts|opindia|siasat|hans\s+india|rising\s+kashmir|free\s*press\s*journal|freepressjournal|oneindia|latestly|india\.com|abp\s+live|news24online|zeenews|zee\s+news|dna\s+india|times\s+now|multibagg|quantisnow|traders\s+union|fxempire|fxstreet|simply\s+wall\s+st|stocktwits|benzinga|zacks|motley\s+fool|insider\s+monkey|guru\s+focus|tipranks|investorplace|24\/7\s*wall\s*st|finbold|ambcrypto|coingape|cryptopotato|u\.today|beincrypto|watchguru|watcher\.guru|kalkine|equitymaster|trade\s+brains|goodreturns|bankbazaar|paisabazaar|military\s+watch\s+magazine)\b/i;
+  /\b(hacker\s+news|hnrss|reddit|slashdot|quora|medium|substack|pinkvilla|bollywood\s+hungama|bollywoodhungama|bollywoodlife|bollywoodshaadis|etimes|bombay\s+times|ht\s+city|news18\s+showsha|showsha|koimoi|filmfare|filmibeat|tellychakkar|telly\s+updates|india\s+forums|zoom(?:\s+tv)?|spotboye|lehren|instant\s+bollywood|viral\s+bhayani|manav\s+manglani|galatta|behindwoods|indiaglitz|cinejosh|mirchi9|greatandhra|gulte|tupaki|123telugu|tollywood\.net|ottplay|masala\.com|mensxp|idiva|scoopwhoop|hauterrfly|popxo|curly\s+tales|missmalini|tmz|page\s+six|daily\s+mail|dailymail|the\s+sun|the\s+mirror|daily\s+mirror|daily\s+star|daily\s+express|metro\.co\.uk|ok!\s*magazine|us\s+weekly|in\s+touch\s+weekly|life\s*&\s*style|star\s+magazine|national\s+enquirer|e!\s*online|e!\s*news|people(?:\s+magazine)?|just\s+jared|perez\s+hilton|perezhilton|radaronline|mediatakeout|the\s+shade\s+room|deuxmoi|popcrave|pop\s+base|buzzfeed|bored\s+panda|ladbible|unilad|cheezburger|screenrant|cbr|collider|we\s+got\s+this\s+covered|giant\s+freakin\s+robot|inside\s+the\s+magic|dexerto|sportskeeda|essentiallysports|soapcentral|cheatsheet|nicki\s+swift|the\s+list|looper|hello!\s*magazine|grazia|cosmopolitan|glamour|elle|teen\s+vogue|republic\s+world|dailyhunt|newscord|msn|aol|newsbreak|smartnews|flipboard|inshorts|opindia|siasat|hans\s+india|rising\s+kashmir|free\s*press\s*journal|freepressjournal|oneindia|latestly|india\.com|abp\s+live|news24online|zeenews|zee\s+news|dna\s+india|times\s+now|multibagg|quantisnow|traders\s+union|fxempire|fxstreet|simply\s+wall\s+st|stocktwits|benzinga|zacks|motley\s+fool|insider\s+monkey|guru\s+focus|tipranks|investorplace|24\/7\s*wall\s*st|finbold|ambcrypto|coingape|cryptopotato|u\.today|beincrypto|watchguru|watcher\.guru|kalkine|equitymaster|trade\s+brains|goodreturns|bankbazaar|paisabazaar|military\s+watch\s+magazine|thefact\.ng)\b/i;
+
+const RAW_URL_SOURCE_REGEX = /^https?:\/\//i;
+const BARE_DOMAIN_SOURCE_REGEX = /^[a-z0-9.-]+\.[a-z]{2,6}(?:\/.*)?$/i;
+
+function normalizeSourceForGate(rawSource: string): string {
+  return rawSource
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/.*$/, '')
+    .trim();
+}
 
 const CELEBRITY_GOSSIP_HEADLINE_REGEX =
   /\b(dating\s+rumou?rs?|divorce\s+rumou?rs?|break-?up\s+rumou?rs?|engagement\s+rumou?rs?|pregnancy\s+rumou?rs?|rumou?red\s+(?:boyfriend|girlfriend|partner|beau)|spotted\s+(?:at\s+airport|outside\s+gym|on\s+dinner\s+date)|airport\s+look|gym\s+look|ootd\b|paparazzi|papped\b|netizens\s+(?:troll|slam|roast|react|can't\s+keep\s+calm)|gets\s+brutally\s+trolled|shuts\s+down\s+trolls|breaks\s+silence\s+on\s+(?:divorce|dating|trolling|breakup)|wardrobe\s+malfunction|oops\s+moment|steamy\s+scenes?|bold\s+avatar|bikini\s+pics?|drops\s+jaw-?dropping\s+photos|bigg\s+boss\s+\d*|khatron\s+ke\s+khiladi|splitsvilla|roadies|koffee\s+with\s+karan|love\s+island|kardashians?|jenner|royal\s+feud|meghan\s+markle\s+and\s+prince\s+harry)\b/i;
@@ -95,7 +107,9 @@ export function stripTrailingPublisherSuffix(rawTitle: string): string {
     const suffix = normalized.slice(sepIdx + 3).trim();
     const isPortalPipeSuffix =
       sepIdx === pipeIdx && PORTAL_SECTION_SUFFIX_REGEX.test(suffix);
-    const maxLen = isPortalPipeSuffix ? 55 : 45;
+    const isRawUrlOrDomainSuffix =
+      RAW_URL_SOURCE_REGEX.test(suffix) || BARE_DOMAIN_SOURCE_REGEX.test(suffix);
+    const maxLen = isPortalPipeSuffix || isRawUrlOrDomainSuffix ? 55 : 45;
     if (prefix.length > 0 && suffix.length >= 2 && suffix.length <= maxLen) {
       return prefix;
     }
@@ -158,12 +172,17 @@ export function isValidEditorialNewsItem(
   item: Pick<NewsItem, 'title' | 'summary'> & { fullContent?: string; source?: string }
 ): boolean {
   if (!isEnglishOnlyItem(item)) return false;
-  if (
-    item.source &&
-    (PAID_PR_WIRE_REGEX.test(item.source) ||
-      BLOCKED_NON_AUTHENTIC_SOURCE_REGEX.test(item.source))
-  ) {
-    return false;
+  if (item.source) {
+    const trimmedSource = item.source.trim();
+    const normalizedSource = normalizeSourceForGate(trimmedSource);
+    if (
+      RAW_URL_SOURCE_REGEX.test(trimmedSource) ||
+      PAID_PR_WIRE_REGEX.test(trimmedSource) ||
+      BLOCKED_NON_AUTHENTIC_SOURCE_REGEX.test(trimmedSource) ||
+      BLOCKED_NON_AUTHENTIC_SOURCE_REGEX.test(normalizedSource)
+    ) {
+      return false;
+    }
   }
   if (PAID_PR_WIRE_REGEX.test(item.title || '') || PAID_PR_WIRE_REGEX.test(item.summary || '')) {
     return false;

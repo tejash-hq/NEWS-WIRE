@@ -162,6 +162,21 @@ const TECH_STAND_ALONE_AI_REGEX = /\bai\b/i;
 const SCIENCE_STRONG_REGEX =
   /\b(isro|nasa|spacex|jwst|james webb|exoplanet|astrophysics|spacecraft|lunar|mars rover|chandrayaan|gaganyaan|aditya-l1|clinical trial|mrna|genome|crispr|vaccine|oncology|particle physics|cern|paleontology|climate model|asteroid|solar flare|supernova|black hole|quantum physics)\b/i;
 
+// Tier-2 solo-bypass veto for 'science'/'entertainment' when strong civic/judicial/sports/commerce cues appear
+const TIER2_NON_SCI_ENT_GUARD_REGEX =
+  /\b(judge|court|law\s+commission|tribunal|olympic|ioc\b|fifa|hospital|quick\s+commerce|blinkit|zepto|swiggy|zomato|instamart|police|minister|election)\b/i;
+
+// Tier-3 domain anchors that resolve generic-verb confusion
+const SPORTS_ANCHOR_REGEX = /\b(olympics?|ioc\b)\b/i;
+const LAW_JUDICIAL_ANCHOR_REGEX = /\b(law\s+commission|former\s+sc\s+judge|sc\s+judge)\b/i;
+const QUICK_COMMERCE_ANCHOR_REGEX =
+  /\b(quick\s+commerce|blinkit|zepto|swiggy|zomato|instamart)\b/i;
+
+// Foreign domestic politics guard: transfer politics mass to world unless India is mentioned
+const FOREIGN_DOMESTIC_POLITICS_COUNTRY_REGEX =
+  /\b(nigerians?|nigeria|kenya|uganda|ghana|venezuela|brazil|france|uk|germany|pakistan|bangladesh|nepal|maldives|myanmar|syria|israel|ukraine|russia)\b/i;
+const INDIA_POLITICS_EXCEPTION_REGEX = /\b(india|indian|modi|delhi)\b/i;
+
 function sanitizeClassifierText(text: string): string {
   return text
     .replace(NON_CINEMA_FILM_REGEX, ' ')
@@ -1100,13 +1115,27 @@ export function classifyStoryCategory(
   const nbResult = scoreOnlineNaiveBayes(nbFeatures);
   const isDedicatedFeed = allowHardLock && isDedicatedBeatSubFeed(feedId, source, baseline);
 
-  // Tier 2: Living Brain Primary Authority — bypasses legacy regexes completely when clear
+  // Tier 2: Living Brain Primary Authority — bypasses legacy regexes ONLY with genuine multi-word certainty
+  const nbMargin = nbResult ? nbResult.topProb - nbResult.secondProb : 0;
+  const blockedByTier2SciEntGuard =
+    nbResult !== null &&
+    (nbResult.topDesk === 'science' || nbResult.topDesk === 'entertainment') &&
+    TIER2_NON_SCI_ENT_GUARD_REGEX.test(combinedClean);
+  const blockedByForeignPoliticsGuard =
+    nbResult !== null &&
+    nbResult.topDesk === 'politics' &&
+    FOREIGN_DOMESTIC_POLITICS_COUNTRY_REGEX.test(combinedClean) &&
+    !INDIA_POLITICS_EXCEPTION_REGEX.test(combinedClean);
+
   if (
-    nbResult &&
-    nbTotalTrainedDocs >= 45 &&
-    nbResult.matchedFeatureMass >= 2.5 &&
-    nbResult.confidence >= 0.32 &&
-    nbResult.topProb - nbResult.secondProb >= 0.15
+    nbResult !== null &&
+    nbTotalTrainedDocs >= 60 &&
+    nbResult.topProb >= 0.54 &&
+    nbResult.confidence >= 0.46 &&
+    nbMargin >= 0.28 &&
+    nbResult.matchedFeatureMass >= 5.0 &&
+    !blockedByTier2SciEntGuard &&
+    !blockedByForeignPoliticsGuard
   ) {
     const isBoxOfficeFast = BOX_OFFICE_COLLECTION_REGEX.test(combinedRaw);
     const hasConflictVetoFast =
@@ -1172,7 +1201,17 @@ export function classifyStoryCategory(
 
   // Strong 2x Title vs 1x Summary Scoring
   applyWeightedRegex('sports', SPORTS_STRONG_REGEX, 6.0, 3.5);
+  applyWeightedRegex('sports', SPORTS_ANCHOR_REGEX, 6.5, 3.5);
   applyWeightedRegex('entertainment', ENTERTAINMENT_STRONG_REGEX, 6.0, 3.0);
+
+  // Law Commission / SC Judge civic-judicial anchor -> india / politics
+  applyWeightedRegex('india', LAW_JUDICIAL_ANCHOR_REGEX, 6.5, 3.5);
+  applyWeightedRegex('politics', LAW_JUDICIAL_ANCHOR_REGEX, 4.5, 2.5);
+
+  // Quick Commerce anchor -> india_markets
+  if (!isBoxOfficeReport) {
+    applyWeightedRegex('india_markets', QUICK_COMMERCE_ANCHOR_REGEX, 7.0, 3.5);
+  }
 
   // India Markets Strong (never misroute film box-office crores into India Markets)
   if (
@@ -1288,20 +1327,35 @@ export function classifyStoryCategory(
     }
   }
 
-  // Soft blend of uncertain/cold Living Brain posterior (probs * 6.0)
+  // Smooth Brain + Anchor Fusion in Tier 3 (probs * 9.5)
   if (nbResult) {
     const blockEntSports = (hasPoliticalVeto || hasCrimeVeto) && !isOttDocuOrBiopic;
-    const hasSportsCue = SPORTS_STRONG_REGEX.test(combinedClean);
+    const hasSportsCue =
+      SPORTS_STRONG_REGEX.test(combinedClean) || SPORTS_ANCHOR_REGEX.test(combinedClean);
     const hasScienceCue = SCIENCE_STRONG_REGEX.test(combinedClean);
+    const hasEntertainmentCue =
+      ENTERTAINMENT_STRONG_REGEX.test(combinedClean) ||
+      ENTERTAINMENT_CONTEXT_REGEX.test(combinedClean);
     for (let c = 0; c < DESK_COUNT; c++) {
       const cat = DESK_ORDER[c];
       if (blockEntSports && (cat === 'entertainment' || cat === 'sports')) continue;
       if (priorTopScore >= 5.0 && cat === 'sports' && !hasSportsCue) continue;
       if (priorTopScore >= 5.0 && cat === 'science' && !hasScienceCue) continue;
+      if (priorTopScore >= 5.0 && cat === 'entertainment' && !hasEntertainmentCue) continue;
       if (isBoxOfficeReport && cat === 'india_markets') continue;
       if (hasForeignNeighborNoIndia && cat === 'india') continue;
-      scores[cat] += nbResult.probs[c] * 6.0;
+      scores[cat] += nbResult.probs[c] * 9.5;
     }
+  }
+
+  // Foreign Domestic Politics -> WORLD Guard (politics desk is strictly Indian domestic politics)
+  if (
+    scores.politics > 0 &&
+    FOREIGN_DOMESTIC_POLITICS_COUNTRY_REGEX.test(combinedClean) &&
+    !INDIA_POLITICS_EXCEPTION_REGEX.test(combinedClean)
+  ) {
+    scores.world += scores.politics;
+    scores.politics = 0;
   }
 
   // Two-Stage Self-Supervised Teacher Gate (dedicated feeds + clear heuristic margins)
