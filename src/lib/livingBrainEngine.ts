@@ -1628,6 +1628,19 @@ export function getPublisherBayesianScoopScore(
 }
 
 /**
+ * Returns the cumulative number of multi-source story clusters this publisher
+ * has appeared in, used for autonomous corroboration-based source trust.
+ */
+export function getPublisherClusterAppearances(
+  sourceName: string,
+  canonicalKeyFn?: (source: string) => string
+): number {
+  const pubKey = resolveCanonicalKey(sourceName, canonicalKeyFn);
+  const stat = brainState.publisherScoopStats[pubKey];
+  return stat ? Math.max(0, stat.clusterAppearances) : 0;
+}
+
+/**
  * Returns a bounded autonomous credibility multiplier in [0.25, 1.0] combining
  * Bayesian corroboration rate with first-mover scoop precision.
  */

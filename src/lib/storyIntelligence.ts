@@ -12,6 +12,7 @@ import {
   expandTokensViaPpmi,
   computeDeskRegimePulse,
   getPublisherAutonomousTrustScore,
+  getPublisherClusterAppearances,
   findNarrativeArcForStory,
   extractSaoEventTuple,
   verifyClusterConsensus,
@@ -87,6 +88,9 @@ const PORTAL_SECTION_SUFFIX_REGEX =
 
 const RAW_SOCIAL_LEAK_REGEX =
   /^(?:>\s*|top\s+comment\s+on\s+|watch:\s*netizens\s+|netizens\s+react)|\b(fuck|shit|bitch|asshole)\b/i;
+
+const STRUCTURAL_ROUNDUP_DIGEST_REGEX =
+  /:\s*(?:everything\s+from\b.+\bto\b|[^:]{0,60}\b(?:top\s+\d+\s+stories|news\s+wrap|daily\s+digest)\b)|\b(?:news\s+wrap|daily\s+digest)\b\s*(?:$|:)/i;
 
 const ACTION_OR_CONNECTOR_CUE_REGEX =
   /\b(wins?|loses?|lost|beats?|cuts?|hikes?|raises?|drops?|falls?|fell|jumps?|surges?|soars?|slumps?|dives?|plunges?|rises?|rose|hits?|tops?|sets?|bans?|approves?|clears?|launches?|unveils?|opens?|closes?|halted?|halts?|dies|dead|killed|kills|warns?|urges?|vows?|calls?|backs?|blocks?|seeks?|plans?|eyes?|signs?|seals?|reports?|posts?|nets?|misses?|flags?|probes?|arrests?|held|charged?|faces?|joins?|exits?|quits?|steps|named|elected|ordered|orders?|rules?|ruling|grants?|denies?|rejects?|delays?|extends?|agrees?|reaches?|announces?|confirms?|reveals?|exposes?|sparks?|triggers?|says?|said|tells?|told|asks?|asked|to|in|on|at|for|with|over|after|amid|from|into|near|by|as|vs|is|are|was|were|has|have|had|will|may|can|could|should|not|no|new|set|get|got|sees?|seen|gets?|makes?|made|takes?|took|gives?|gave|moves?|holds?|keeps?|leads?|ends?|begins?|starts?|stops?|sues?|sells?|sold|buys?|bought|pays?|paid|earns?|grows?|grew|adds?|slashes?|boosts?|lifts?|pushes?|pulls?)\b/i;
@@ -201,7 +205,9 @@ export function isValidEditorialNewsItem(
     BUYING_GUIDE_LISTICLE_REGEX.test(item.title || '') ||
     BUYING_GUIDE_LISTICLE_REGEX.test(item.summary || '') ||
     RAW_SOCIAL_LEAK_REGEX.test(stripped) ||
-    RAW_SOCIAL_LEAK_REGEX.test(item.title || '')
+    RAW_SOCIAL_LEAK_REGEX.test(item.title || '') ||
+    STRUCTURAL_ROUNDUP_DIGEST_REGEX.test(stripped) ||
+    STRUCTURAL_ROUNDUP_DIGEST_REGEX.test(item.title || '')
   ) {
     return false;
   }
@@ -574,6 +580,60 @@ export function getPublisherMeta(source: string): PublisherMeta {
     labelColor: 'var(--text-secondary)',
   };
 }
+
+// Known-editorial canonical source registry seeded automatically from getPublisherMeta
+// and expanded dynamically at runtime by direct non-Google-News RSS feeds seen in the river.
+const VERIFIED_EDITORIAL_CANONICAL_SOURCES = new Set<string>([
+  'sebi',
+  'pib',
+  'hindu-businessline',
+  'the-hindu',
+  'times-of-india',
+  'ndtv-profit',
+  'ndtv',
+  'moneycontrol',
+  'livemint',
+  'reuters',
+  'economic-times',
+  'cnbc',
+  'indian-express',
+  'bbc',
+  'bloomberg',
+  'financial-times',
+  'wsj',
+  'business-standard',
+  'inc42',
+  'space-com',
+  'phys-org',
+  'yahoo-finance',
+  'investing-com',
+  'marketwatch',
+  'rbi',
+  'financial-express',
+  'nikkei-asia',
+  'barrons-sa',
+  'ap-news',
+  'nytimes',
+  'hindustan-times',
+  'deccan-herald',
+  'scroll-in',
+  'the-wire',
+  'npr',
+  'dw-news',
+  'france-24',
+  'scmp',
+  'venturebeat',
+  'mit-tech-review',
+  'entrackr',
+  'sciencedaily',
+  'nse-filings',
+  'bse-notices',
+  'federal-reserve',
+  'ecb',
+  'india-today',
+  'news18',
+]);
+const MAX_VERIFIED_EDITORIAL_SOURCES = 600;
 
 // Strict high-impact FLASH classification:
 // Only genuine high-impact dispatches (major court rulings, RBI/SEBI/central bank policy moves,
@@ -1761,7 +1821,7 @@ export function processNewsRiver(
   const fallbackNowMs = Date.now();
   const skipClustering = Boolean(options?.skipClustering);
 
-  // Pass 1: warm-train the feature-hashed learner across single-beat & authoritative items FIRST
+  // Pass 1: warm-train the feature-hashed learner across ALL verified direct non-Google-News RSS feeds FIRST
   let pass1LearnedDocs = 0;
   if (!skipClustering && items.length > 0) {
     const authBatch: Array<{
@@ -1769,15 +1829,23 @@ export function processNewsRiver(
       summary?: string;
       category?: NewsCategory;
       source?: string;
+      isGoogleNews?: boolean;
     }> = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (!it.isGoogleNews) {
+        if (VERIFIED_EDITORIAL_CANONICAL_SOURCES.size < MAX_VERIFIED_EDITORIAL_SOURCES) {
+          const directKey = getPublisherMeta(it.source).canonicalKey;
+          if (directKey && directKey !== 'wire') {
+            VERIFIED_EDITORIAL_CANONICAL_SOURCES.add(directKey);
+          }
+        }
         authBatch.push({
           title: it.title,
           summary: it.summary,
           category: it.category,
           source: it.source,
+          isGoogleNews: false,
         });
       }
     }
@@ -2022,7 +2090,9 @@ export function processNewsRiver(
   // Clusters are already populated from descending publishedMs order; sort once using cached cluster.publishedMs
   clusters.sort((a, b) => b.publishedMs - a.publishedMs);
 
-  const finalClusters = clusters.map((c) => {
+  const finalClusters: NewsItem[] = [];
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
     const altSources: ClusteredSource[] = [];
     for (const v of c.sourcesMap.values()) {
       if (v.id !== c.master.id) {
@@ -2031,6 +2101,22 @@ export function processNewsRiver(
     }
     const velocity = computeClusterVelocity(c.sourcesMap);
     const masterIntel = clusterIntelMap.get(c);
+
+    // Autonomous Corroboration-Based Fringe-Blog Gate:
+    // Unknown Google News publishers with < 2 prior corroborated cluster appearances
+    // are admitted ONLY if at least 2 distinct wires report the same active story cluster.
+    if (c.master.isGoogleNews) {
+      const masterPubKey = masterIntel
+        ? masterIntel.pubKey
+        : getPublisherMeta(c.master.source).canonicalKey;
+      const isKnownEditorial = VERIFIED_EDITORIAL_CANONICAL_SOURCES.has(masterPubKey);
+      const hasCorroborationHistory =
+        isKnownEditorial || getPublisherClusterAppearances(c.master.source) >= 1.9;
+      if (!hasCorroborationHistory && velocity.velocityWiresCount < 2) {
+        continue;
+      }
+    }
+
     const finalized: NewsItem = {
       ...c.master,
       clusteredSources: altSources,
@@ -2088,14 +2174,14 @@ export function processNewsRiver(
       }
     }
 
-    return {
+    finalClusters.push({
       ...finalized,
       matchedWatchlist: getWatchlistMatchesWithCompiled(finalized, watchlistMatchers),
       _searchText: masterIntel
         ? buildSearchTextFromBase(masterIntel.baseSearchText, altSources)
         : buildItemSearchText(finalized),
-    };
-  });
+    });
+  }
 
   observeClustersForScoopLedger(finalClusters, (src) => getPublisherMeta(src).canonicalKey);
   return finalClusters;

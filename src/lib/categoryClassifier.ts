@@ -583,6 +583,7 @@ interface NbToken {
   token: string;
   isCapitalized: boolean;
   isAllLower: boolean;
+  isAllUpperAcronym: boolean;
   rawIndex: number;
 }
 
@@ -591,6 +592,7 @@ interface NbWeightedFeature {
   bucket: number;
   weight: number;
   persistExact: boolean;
+  isProperEntity?: boolean;
 }
 
 interface ExtractedNbFeatureSet {
@@ -631,7 +633,9 @@ function tokenizeNbText(text: string, maxTokens: number): NbToken[] {
     const ch0 = rawTok.charCodeAt(0);
     const isCapitalized = ch0 >= 65 && ch0 <= 90;
     const isAllLower = /^[a-z]+$/.test(rawTok);
-    out.push({ token: lower, isCapitalized, isAllLower, rawIndex: i });
+    const isAllUpperAcronym =
+      rawTok.length >= 2 && rawTok === rawTok.toUpperCase() && /[A-Z]/.test(rawTok);
+    out.push({ token: lower, isCapitalized, isAllLower, isAllUpperAcronym, rawIndex: i });
   }
   return out;
 }
@@ -640,13 +644,15 @@ function pushFeature(
   features: NbWeightedFeature[],
   key: string,
   weight: number,
-  persistExact: boolean
+  persistExact: boolean,
+  isProperEntity = false
 ): void {
   features.push({
     key,
     bucket: fnv1aHash(key),
     weight,
     persistExact,
+    isProperEntity,
   });
 }
 
@@ -661,13 +667,17 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
     const t = cur.token;
     titleTokenStrings[i] = t;
 
-    // Title unigrams (weight 2.2)
-    pushFeature(features, t, 2.2, true);
+    const isPeriodShorthand = /^q[1-4]$|^h[1-2]$|^f1$/.test(t);
+    // Title unigrams (weight 2.2); sentence-initial >=2-char uppercase acronyms (non-period) act as proper entities
+    const emitTitleCasedEntity = cur.rawIndex > 0 && cur.isCapitalized && !isPeriodShorthand;
+    const isInitialAcronymEntity =
+      cur.rawIndex === 0 && cur.isAllUpperAcronym && !isPeriodShorthand;
+    pushFeature(features, t, 2.2, true, isInitialAcronymEntity);
 
     // Case-aware entity / common-noun features for non-initial headline words
     if (cur.rawIndex > 0) {
       if (cur.isCapitalized) {
-        pushFeature(features, `C:${t}`, 1.9, true);
+        pushFeature(features, `C:${t}`, 1.9, true, emitTitleCasedEntity);
       } else if (cur.isAllLower) {
         pushFeature(features, `lc:${t}`, 1.3, true);
       }
@@ -687,10 +697,11 @@ function extractNbFeatures(cleanTitle: string, cleanSummary: string): ExtractedN
   for (let i = 0; i < summaryTokens.length; i++) {
     const cur = summaryTokens[i];
     const t = cur.token;
+    const isPeriodShorthand = /^q[1-4]$|^h[1-2]$|^f1$/.test(t);
     // Summary unigrams (weight 1.0)
     pushFeature(features, t, 1.0, true);
-    if (cur.isCapitalized) {
-      pushFeature(features, `C:${t}`, 1.9, false);
+    if (cur.isCapitalized || cur.isAllUpperAcronym) {
+      pushFeature(features, `C:${t}`, 1.9, false, !isPeriodShorthand);
     }
   }
 
@@ -864,17 +875,21 @@ function scoreOnlineNaiveBayes(
 
   // Uniform balanced desk priors (0 log-prior bias regardless of RSS feed count per desk)
   const logProb = new Float64Array(DESK_COUNT);
+  const entityLogProb = new Float64Array(DESK_COUNT);
   const relRates = new Float64Array(DESK_COUNT);
   const matchedDirectBuckets = new Set<number>();
 
   let matchedFeatureMass = 0;
+  let entityMatchedMass = 0;
+  let hasQualifiedEntity = false;
   let unseenTitleCount = 0;
   const titleCount = titleTokenStrings.length;
 
   const accumulateBucketLogLift = (
     bucket: number,
     fw: number,
-    isDirect: boolean
+    isDirect: boolean,
+    isProperEntity = false
   ): void => {
     if (nbBucketActive[bucket] === 0) return;
     const base = bucket * DESK_COUNT;
@@ -901,7 +916,18 @@ function scoreOnlineNaiveBayes(
 
     for (let c = 0; c < DESK_COUNT; c++) {
       const pTilde = relRates[c] * invSumSmoothed;
-      logProb[c] += effWeight * Math.log(DESK_COUNT * pTilde);
+      const logLift = effWeight * Math.log(DESK_COUNT * pTilde);
+      logProb[c] += logLift;
+      if (isProperEntity) {
+        entityLogProb[c] += logLift;
+      }
+    }
+
+    if (isProperEntity) {
+      entityMatchedMass += fw;
+      if (totalFeatureMass >= 2.0) {
+        hasQualifiedEntity = true;
+      }
     }
 
     matchedFeatureMass += fw;
@@ -918,7 +944,7 @@ function scoreOnlineNaiveBayes(
       }
       continue;
     }
-    accumulateBucketLogLift(feat.bucket, feat.weight, true);
+    accumulateBucketLogLift(feat.bucket, feat.weight, true, Boolean(feat.isProperEntity));
   }
 
   // 1-hop live PPMI semantic neighborhood expansion for short or sparse headlines (0.45x weight)
@@ -934,7 +960,7 @@ function scoreOnlineNaiveBayes(
         if (!exp || !exp.token || exp.weight <= 0) continue;
         const bucket = fnv1aHash(exp.token);
         if (nbBucketActive[bucket] === 0 || matchedDirectBuckets.has(bucket)) continue;
-        accumulateBucketLogLift(bucket, exp.weight * 0.45, false);
+        accumulateBucketLogLift(bucket, exp.weight * 0.45, false, false);
       }
     }
   }
@@ -944,27 +970,96 @@ function scoreOnlineNaiveBayes(
     return null;
   }
 
+  // Full-sentence posterior
   let maxLog = -Infinity;
   for (let c = 0; c < DESK_COUNT; c++) {
     if (logProb[c] > maxLog) maxLog = logProb[c];
   }
-
-  const probs = new Float64Array(DESK_COUNT);
+  const fullProbs = new Float64Array(DESK_COUNT);
   let sumExp = 0;
   for (let c = 0; c < DESK_COUNT; c++) {
     const e = Math.exp(logProb[c] - maxLog);
-    probs[c] = e;
+    fullProbs[c] = e;
     sumExp += e;
+  }
+  const invSum = sumExp > 0 ? 1 / sumExp : 1 / DESK_COUNT;
+  for (let c = 0; c < DESK_COUNT; c++) {
+    fullProbs[c] = sumExp > 0 ? fullProbs[c] * invSum : 1 / DESK_COUNT;
+  }
+
+  // Learned Entity-Scope Context Fusion: fuse 0.45 entity-only prior + 0.55 full-sentence posterior
+  const probs = new Float64Array(DESK_COUNT);
+  if (hasQualifiedEntity && entityMatchedMass > 0) {
+    let maxEntLog = -Infinity;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      if (entityLogProb[c] > maxEntLog) maxEntLog = entityLogProb[c];
+    }
+    const entityProbs = new Float64Array(DESK_COUNT);
+    let sumEntExp = 0;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const e = Math.exp(entityLogProb[c] - maxEntLog);
+      entityProbs[c] = e;
+      sumEntExp += e;
+    }
+    const invEntSum = sumEntExp > 0 ? 1 / sumEntExp : 1 / DESK_COUNT;
+    let entTopIdx = 0;
+    let entTopProb = 0;
+    for (let c = 0; c < DESK_COUNT; c++) {
+      const entP = sumEntExp > 0 ? entityProbs[c] * invEntSum : 1 / DESK_COUNT;
+      entityProbs[c] = entP;
+      if (entP > entTopProb) {
+        entTopProb = entP;
+        entTopIdx = c;
+      }
+      probs[c] = 0.55 * fullProbs[c] + 0.45 * entP;
+    }
+
+    // Autonomous Scope-Axis Resolution: when a learned proper entity peaks sharply (>= 0.55)
+    // on a corporate or geographic scope desk, resolve domestic-vs-global ambiguity directly
+    // (india_markets <-> global_business, india/politics <-> world) without static lists.
+    if (entTopProb >= 0.55) {
+      const entDesk = DESK_ORDER[entTopIdx];
+      const marketsInIdx = DESK_TO_INDEX.get('india_markets')!;
+      const marketsGlIdx = DESK_TO_INDEX.get('global_business')!;
+      const indiaIdx = DESK_TO_INDEX.get('india')!;
+      const politicsIdx = DESK_TO_INDEX.get('politics')!;
+      const worldIdx = DESK_TO_INDEX.get('world')!;
+
+      if (entDesk === 'global_business' && probs[marketsInIdx] > 0) {
+        probs[marketsGlIdx] += probs[marketsInIdx] * 0.85;
+        probs[marketsInIdx] *= 0.15;
+      } else if (entDesk === 'india_markets' && probs[marketsGlIdx] > 0) {
+        probs[marketsInIdx] += probs[marketsGlIdx] * 0.85;
+        probs[marketsGlIdx] *= 0.15;
+      } else if (entDesk === 'world') {
+        if (probs[politicsIdx] > 0) {
+          probs[worldIdx] += probs[politicsIdx] * 0.85;
+          probs[politicsIdx] *= 0.15;
+        }
+        if (probs[indiaIdx] > 0) {
+          probs[worldIdx] += probs[indiaIdx] * 0.85;
+          probs[indiaIdx] *= 0.15;
+        }
+      } else if (entDesk === 'india' || entDesk === 'politics') {
+        const targetIdx = entDesk === 'india' ? indiaIdx : politicsIdx;
+        if (probs[worldIdx] > 0) {
+          probs[targetIdx] += probs[worldIdx] * 0.85;
+          probs[worldIdx] *= 0.15;
+        }
+      }
+    }
+  } else {
+    for (let c = 0; c < DESK_COUNT; c++) {
+      probs[c] = fullProbs[c];
+    }
   }
 
   let entropy = 0;
   let topProb = 0;
   let secondProb = 0;
   let topIdx = 0;
-  const invSum = sumExp > 0 ? 1 / sumExp : 1 / DESK_COUNT;
   for (let c = 0; c < DESK_COUNT; c++) {
-    const p = sumExp > 0 ? probs[c] * invSum : 1 / DESK_COUNT;
-    probs[c] = p;
+    const p = probs[c];
     if (p > topProb) {
       secondProb = topProb;
       topProb = p;
@@ -1129,11 +1224,10 @@ export function classifyStoryCategory(
 
   if (
     nbResult !== null &&
-    nbTotalTrainedDocs >= 60 &&
-    nbResult.topProb >= 0.54 &&
-    nbResult.confidence >= 0.46 &&
-    nbMargin >= 0.28 &&
-    nbResult.matchedFeatureMass >= 5.0 &&
+    nbTotalTrainedDocs >= 45 &&
+    nbResult.topProb >= 0.44 &&
+    nbResult.confidence >= 0.36 &&
+    nbMargin >= 0.18 &&
     !blockedByTier2SciEntGuard &&
     !blockedByForeignPoliticsGuard
   ) {
@@ -1419,26 +1513,31 @@ export function trainCategoryClassifierBatch(
     category?: NewsCategory;
     source?: string;
     feedId?: string;
+    isGoogleNews?: boolean;
   }>
 ): void {
   if (!items || items.length === 0) return;
 
-  // Pass 1A: dedicated single-beat / hard-locked ground-truth feeds teach the hashed brain first
-  const remaining: typeof items = [];
+  // Pass 1A: dedicated single-beat / hard-locked ground-truth feeds teach the brain first at 1.0 weight
+  const directEditorial: typeof items = [];
+  const otherItems: typeof items = [];
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     if (!it.title) continue;
     const fid = (it.feedId || '').trim();
     const src = (it.source || '').trim();
+    const isDirect = it.isGoogleNews !== true;
     const isHardLocked =
-      (fid !== '' && HARD_LOCKED_FEED_IDS.has(fid)) ||
-      HARD_LOCKED_SOURCE_MAP.some((r) => r.pattern.test(src));
+      isDirect &&
+      ((fid !== '' && HARD_LOCKED_FEED_IDS.has(fid)) ||
+        HARD_LOCKED_SOURCE_MAP.some((r) => r.pattern.test(src)));
     const isDedicated =
       isHardLocked ||
-      (fid !== '' &&
-        (DEDICATED_BEAT_FEED_IDS.has(fid) ||
-          DEDICATED_BEAT_FEED_PREFIXES.some((p) => fid.startsWith(p)))) ||
-      (src !== '' && DEDICATED_BEAT_SOURCE_REGEX.test(src));
+      (isDirect &&
+        ((fid !== '' &&
+          (DEDICATED_BEAT_FEED_IDS.has(fid) ||
+            DEDICATED_BEAT_FEED_PREFIXES.some((p) => fid.startsWith(p)))) ||
+          (src !== '' && DEDICATED_BEAT_SOURCE_REGEX.test(src))));
 
     if (isDedicated) {
       classifyStoryCategory({
@@ -1449,21 +1548,43 @@ export function trainCategoryClassifierBatch(
         feedId: it.feedId,
         isLockedFeed: true,
       });
+    } else if (isDirect && it.category && it.category !== 'all') {
+      directEditorial.push(it);
     } else {
-      remaining.push(it);
+      otherItems.push(it);
     }
   }
 
-  // Pass 1B: remaining authoritative items train via strong margins or high-confidence Online EM
-  for (let i = 0; i < remaining.length; i++) {
-    const it = remaining[i];
+  // Pass 1B: ALL other verified direct non-Google-News RSS feeds teach live vocabulary at 0.65 weight
+  for (let i = 0; i < directEditorial.length; i++) {
+    const it = directEditorial[i];
+    const title = it.title.trim();
+    const summary = (it.summary || '').trim();
+    const source = (it.source || '').trim();
+    const combinedRaw = `${source} ${title} ${summary}`;
+    const hasIndiaMarketAuthority =
+      INDIA_PUBLISHER_REGEX.test(source) ||
+      INDIA_BUSINESS_PUBLISHER_REGEX.test(source) ||
+      INDIA_CUE_REGEX.test(combinedRaw) ||
+      RUPEE_SYMBOL_REGEX.test(combinedRaw);
+    const { baseline } = normalizeLegacyBaseline(it.category, hasIndiaMarketAuthority);
+    if (baseline) {
+      const cleanTitle = sanitizeClassifierText(title);
+      const cleanSummary = sanitizeClassifierText(summary);
+      trainOnlineNbExample(title, extractNbFeatures(cleanTitle, cleanSummary), baseline, 0.65);
+    }
+  }
+
+  // Pass 1C: any remaining items (e.g., Google News or uncategorized) evaluate via Brain-First & Online EM
+  for (let i = 0; i < otherItems.length; i++) {
+    const it = otherItems[i];
     classifyStoryCategory({
       title: it.title,
       summary: it.summary,
       defaultCat: it.category,
       source: it.source,
       feedId: it.feedId,
-      isLockedFeed: true,
+      isLockedFeed: it.isGoogleNews !== true,
     });
   }
 }
